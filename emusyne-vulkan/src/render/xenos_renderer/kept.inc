@@ -61,6 +61,21 @@ u32 xenos_renderer::store_encoded(const readback &r, u8 *out, const u8 *check) {
         report_skips();
         return differ;
     }
+    if (r.info & 8) {
+        // A 3D texture's slice, 32-bit texels by the 3D layout (the processor's conversion the same way).
+        const u32 z = (r.info >> 4) & 7;
+        for (u32 y = r.rect_y; y < y_end; ++y)
+            for (u32 x = r.rect_x; x < x_end; ++x) {
+                const size_t t = 4 * size_t{X::tiled_offset_3d_32(x, y, z) - (z >> 2) * 4096};
+                if (t + 4 > limit) { ++skipped_limit; continue; }
+                if (t < from || t + 4 > end) { ++skipped_range; continue; }
+                if (check) differ += std::memcmp(check + t, enc + (t - from), 4) != 0;
+                std::memcpy(out + t, enc + (t - from), 4);
+            }
+        jsm::g_ram_write_log.note(out, limit);
+        report_skips();
+        return differ;
+    }
     for (u32 my = r.rect_y >> 5; my <= (y_end - 1) >> 5; ++my) {
         const u32 y0 = std::max(r.rect_y, my << 5), y1 = std::min(y_end, (my + 1) << 5);
         for (u32 mx = r.rect_x >> 5; mx <= (x_end - 1) >> 5; ++mx) {

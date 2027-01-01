@@ -2077,8 +2077,12 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             // their old bytes in RAM (Deus Ex's full-screen colour flashes, 2026-12-12).
             const u32 log2b = X::texel_bytes_log2((info >> 7) & 0x3f), tile = 1024u << log2b;
             const u32 per_row = ((push.pitch + 31) & ~31u) >> 5;
-            const u32 lo = ((c.rect_x >> 5) + (c.rect_y >> 5) * per_row) * tile;
-            const u32 hi = std::min(need, (((c.rect_x + c.rect_w - 1) >> 5) + ((c.rect_y + c.rect_h - 1) >> 5) * per_row + 1) * tile);
+            // Of texels under 32 bits a tile's rows 16-31 lie 2 KB on, among its neighbours' (tiled_bytes_2d): all from its band's start to
+            // the surface's end, read as its tiles alone those rows kept old bytes in RAM. And the whole group of four that a 3D texture's
+            // slice lies in (info bit 3): a slice's texels are all over its 16 KB.
+            const bool spread = log2b < 2 || (info & 8);
+            const u32 lo = info & 8 ? 0 : spread ? ((c.rect_y >> 5) * per_row * tile) & ~0xfffu : ((c.rect_x >> 5) + (c.rect_y >> 5) * per_row) * tile;
+            const u32 hi = spread ? need : std::min(need, (((c.rect_x + c.rect_w - 1) >> 5) + ((c.rect_y + c.rect_h - 1) >> 5) * per_row + 1) * tile);
             if (c.rect_w && c.rect_h && hi > lo && make_buffer(hi - lo, VK_BUFFER_USAGE_TRANSFER_DST_BIT, r.encoded)) {
                 const VkBufferCopy region{dest - base + lo, 0, hi - lo};
                 if (verify_encode) {
