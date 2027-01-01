@@ -1582,6 +1582,15 @@ struct texture_index {
 [[nodiscard]] u32 plain_shape(u32 initiator);
 [[nodiscard]] std::vector<u32> closed_loops(std::span<const u32> in, u32 reset);
 [[nodiscard]] u32 index_at(std::span<const u8> bytes, u32 n, bool wide, u32 endian);
+// A draw whose indices are in its packet, from `at` on in RAM (the words after its initiator: two 16-bit ones in each, the first in its low
+// half, or one of 32 bits), as a draw with indices from memory: that initiator, VGT_DMA_BASE and VGT_DMA_SIZE. `swap` is the packet's.
+struct packet_indices {
+    u32 initiator{}, base{}, size{}, words{};
+};
+[[nodiscard]] constexpr packet_indices indices_in_packet(u32 initiator, u32 at, u32 swap) {
+    const u32 count = initiator >> 16;
+    return {initiator & ~0xc0u, at, count | (swap & 3) << 30, (initiator >> 11) & 1 ? count : (count + 1) / 2};
+}
 
 // `pending`: resolves not in RAM yet; where the command reads their bytes it is linked to their
 // pictures or marked needs_settle (and not recorded). `textures`: the renderer's textures, where

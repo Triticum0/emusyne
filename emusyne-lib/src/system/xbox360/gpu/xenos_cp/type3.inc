@@ -583,6 +583,17 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
             if (!word(initiator)) return false;
             // Indices from memory: VGT_DMA_BASE, VGT_DMA_SIZE follow (Xenia's layout).
             if (((initiator >> 6) & 3) == 0 && (!word(dma_base) || !word(dma_size))) return false;
+            // Indices in the packet: the words after the initiator, two 16-bit ones in each, the first in its low half, or one of 32
+            // bits. They lie in memory as the packet does: drawn as indices from there, so that a recording holds them as it holds those.
+            if (((initiator >> 6) & 3) == 1) {
+                const packet_indices in = indices_in_packet(initiator, s.base + 4 * s.at, s.swap);
+                if (count - (left(begin) - left(s)) < in.words || (s.ring && s.at + in.words > s.size)) {
+                    std::snprintf(why, why_size, "Xenos CP: a draw's indices in its packet, past its end or the ring's (initiator %08x, %u words)", initiator, count);
+                    return false;
+                }
+                report_unmodelled("xenos CP", "a draw's indices in its packet: two 16-bit ones a word, the low half's first (the R600's order, unseen here), or one of 32 bits");
+                initiator = in.initiator, dma_base = in.base, dma_size = in.size;
+            }
             if (!renderer.flush) {
                 report_unmodelled("xenos CP", "a draw: not drawn, no renderer attached (by opcode)", opcode);
                 return skip_rest();
