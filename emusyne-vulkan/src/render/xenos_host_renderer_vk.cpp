@@ -906,6 +906,8 @@ void xenos_host_renderer::publish(i32 slot, const flip &f) {
     if (f.due) {
         const u64 now = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(d.published.time_since_epoch()).count());
         due_lags[due_lags_next++ % due_lags.size()] = now > f.due ? now - f.due : 0;
+        static const bool picture_log = test_env("EMUSYNE_TEST_PICTURE_LOG") != nullptr;
+        if (picture_log) std::fprintf(stderr, "[picture made] %llu %.2f ms after its time, flipped in frame %llu\n", static_cast<unsigned long long>(f.sequence), (static_cast<double>(now) - static_cast<double>(f.due)) / 1e6, static_cast<unsigned long long>(f.frame));
         if (due_lags_next % 32 == 0) {
             const u32 n = std::min<u32>(due_lags_next, static_cast<u32>(due_lags.size()));
             std::array<u64, 256> sorted = due_lags;

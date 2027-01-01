@@ -3487,6 +3487,27 @@ bool imgui_emusyne_app::xbox_pictures_keep_up()
     return !state.behind;
 }
 
+// The 360's pictures on the window's own tick (no refresh known): how long after a field's time it waits for them. Its renderer is
+// still drawing at the flip, by an amount that changes from picture to picture, so by all but one in fifty, as xbox_held_theta; at
+// most what leaves the latch 2 ms before the next field's time. It grows by 1 ms a field and shrinks by 1 ms after 2 s in which
+// less would have done, so that the beat does not jump.
+static u64 x360_tick_lag(u64 wanted, u64 latch_lead, u64 field)
+{
+    constexpr u64 STEP = 1'000'000;
+    static struct { u64 lag, moved_at, spare_since, called_at; } held{};
+    const u64 now = SDL_GetTicksNS(), most = field > latch_lead + 3 * STEP ? field - latch_lead - 2 * STEP : STEP, want = std::min(wanted, most);
+    if (!held.called_at || now - held.called_at > 250'000'000) held = {std::min<u64>(want, 4 * STEP), now, 0, now};
+    held.called_at = now;
+    if (held.lag > most) held.lag = most;
+    if (want > held.lag) {
+        held.spare_since = 0;
+        if (now - held.moved_at >= field - field / 4) held.lag = std::min(want, held.lag + STEP), held.moved_at = now;
+    } else if (want + STEP > held.lag) held.spare_since = 0;
+    else if (!held.spare_since) held.spare_since = now;
+    else if (now - held.spare_since >= 2'000'000'000) held.lag -= STEP, held.moved_at = now, held.spare_since = 0;
+    return held.lag;
+}
+
 // theta: how long before the refresh a picture's scheduled capture must be to show at it. The captures are on a
 // fixed grid, so theta moves a picture to the other refresh only as it passes one: it is held 1 ms clear of them.
 // It grows at once to what the latch and the typical publish lag need; it shrinks only after 2 s with room, so a
@@ -22850,6 +22871,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
     u32 paced_held = 0;
     u64 refreshes_held = 0;
     u64 paced_hold_ns = 0; // how long before its refresh a picture's time has to be (the latch's theta)
+    u64 tick_lag_ns = 0;   // how long after a field's time the tick waits for its picture, where no refresh is known
 #if defined(__linux__) && !defined(__ANDROID__)
     std::atexit(leave_at_once_unless_in_order); // registered last of the start's: the first to run at an exit
 #endif
@@ -22883,9 +22905,13 @@ static int vulkan_main(imgui_emusyne_app &app) {
             app.real_time() && !test_env("EMUSYNE_TEST_NO_LATCH")) {
             const u64 stamp = app.xbox_field_due(), period = app.xbox_frame_period_ns();
             // The latch a field's typical picture is ready by: its scheduled time, the publish lag's p90 (at most
-            // 4 ms), 1 ms more. Not the GPU margin: it keeps a present from missing a display's refresh, and this tick
-            // is no refresh.
-            const u64 lag = std::min<u64>(app.xbox_display_due_lag_p90(), 4'000'000);
+            // 4 ms; the 360's otherwise, x360_tick_lag), 1 ms more. Not the GPU margin: it keeps a present from missing
+            // a display's refresh, and this tick is no refresh.
+            u64 lag = std::min<u64>(app.xbox_display_due_lag_p90(), 4'000'000);
+            static const bool x360_as_before = test_env("EMUSYNE_TEST_X360_TICK") && test_env("EMUSYNE_TEST_X360_TICK")[0] == '0';
+            if (app.which == jsm::systems::XBOX360 && !x360_as_before && period)
+                lag = x360_tick_lag(app.xbox_display_due_lag(), latch_work_ns + present_lead_ns, period);
+            tick_lag_ns = lag;
             if (stamp && period) {
                 set_virtual_vsync(stamp + lag + 1'000'000 + latch_work_ns + present_lead_ns, period);
                 ticks_virtually = true;
@@ -23374,6 +23400,12 @@ static int vulkan_main(imgui_emusyne_app &app) {
                 const u64 at = as_ns(paced_refresh ? before_refresh(paced_refresh, 0) : std::chrono::steady_clock::now());
                 const u64 apart = paced_refresh && refresh_period_ns() ? refresh_period_ns() : app.xbox_frame_period_ns();
                 const u64 own = app.host_display_source_due + (paced_refresh ? paced_hold_ns : 0);
+                // EMUSYNE_TEST_PICTURE_LOG: with the renderer's "[picture made]", each picture's way from its time to the window.
+                static const bool picture_log = test_env("EMUSYNE_TEST_PICTURE_LOG") != nullptr;
+                if (picture_log)
+                    std::fprintf(stderr, "[picture shown] %llu at %.2f ms after its time, its refresh at %.2f; refreshes late %llu; the tick waits %.2f ms for pictures; the game %s\n", (unsigned long long)picture,
+                                 (double(as_ns(std::chrono::steady_clock::now())) - double(app.host_display_source_due)) / 1e6, (double(at) - double(app.host_display_source_due)) / 1e6,
+                                 (unsigned long long)(apart && at > own ? (at - own) / apart : 0), double(tick_lag_ns) / 1e6, app.host_display_due_by ? "keeps up" : "is behind");
                 app.note_picture_shown(app.xbox_picture_presented && picture > app.xbox_picture_presented ? picture - app.xbox_picture_presented - 1 : 0,
                                        apart && at > own ? (at - own) / apart : 0);
             }
