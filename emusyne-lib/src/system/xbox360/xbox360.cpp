@@ -962,6 +962,8 @@ bool core::graphics_interrupt(char *why, size_t why_size) {
     u32 route = 0;
     // Not yet written, the routing reads as power-on 0 (inferred), its enable off.
     xenos_bridge.peek(0x104004c, route);
+    // (The lowest of the threads named takes it by its own timer from now on: takes_blanks.)
+    blank_thread.store(route >> 31 && ((route >> 8) & 0x3f) ? static_cast<u32>(std::countr_zero((route >> 8) & 0x3f)) : ~0u, std::memory_order_relaxed);
     if (!(route >> 31)) {
         // The routing's enable (bit 31) off: the interrupt goes nowhere. Free running, the kernel's
         // mask and routing writes and a vertical blank can meet in any order; taking turns, they

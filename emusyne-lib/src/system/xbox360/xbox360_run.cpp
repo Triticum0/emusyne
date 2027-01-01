@@ -237,7 +237,7 @@ u64 core::next_event() const {
     // Free running with a device thread, it polls a held ring on its own timer (device_turn).
     if (xenos_gpu.cp.held() && !(device_thread && free_running.load(std::memory_order_acquire)))
         next = std::min(next, (machine_cycles / GPU::core::WAIT_POLL + 1) * GPU::core::WAIT_POLL);
-    if (const u64 due = xenos_gpu.display_due.load(std::memory_order_relaxed); due > machine_cycles) next = std::min(next, due);
+    if (const u64 due = clocks_display_due(); due > machine_cycles) next = std::min(next, due);
     if (!dec_local)
         for (const auto &c : threads)
             if (!c.suspended) next = std::min(next, ((machine_cycles >> 6) + c.regs.dec + 1) << 6);

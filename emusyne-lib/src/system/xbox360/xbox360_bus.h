@@ -320,6 +320,24 @@ struct core final : jsm_system {
     // run_free). dec_counter: the host counter at a thread's decrementer deadline (~0: none).
     bool dec_local{};
     u64 dec_counter(PPC::core &c);
+    // The vertical blank's interrupt is its hardware thread's own, free running: the one it is routed to (the Xenos bridge's
+    // +0x104004C; 2 by the kernel) waits for the display's next event (GPU::core::display_due, which all share) as for its own
+    // decrementer, by its own timer, running or asleep, and sends it. No other host thread has to get a core first for that, which
+    // took 17 ms on a Steam Deck at times. The clock's thread sends what that thread has not BLANK_LEFT after its time (a thread held
+    // at the host's side could not take the interrupt either). XBOX360_BLANK_BY_CPU=0: the clock's thread alone, as before.
+    static constexpr u64 BLANK_LEFT = CLOCK_PERIOD / 4; // machine cycles: 0.25 ms
+    std::atomic<u32> blank_thread{~0u}; // as the last display interrupt was routed; ~0: nowhere
+    std::atomic<u32> display_sending{}; // a thread is sending the display's events
+    std::atomic<u64> blanks_by_cpu{}, blanks_by_clock{};
+    u64 blanks_looked_at{};
+    [[nodiscard]] bool takes_blanks(u32 t) const;
+    // When the clock's thread sends the display's next event.
+    [[nodiscard]] u64 clocks_display_due() const {
+        return xenos_gpu.display_due.load(std::memory_order_relaxed) + (takes_blanks(blank_thread.load(std::memory_order_relaxed)) ? BLANK_LEFT : 0);
+    }
+    [[nodiscard]] u64 timeline_bound() const; // the machine time the display's events may be sent up to now
+    u64 own_due(u32 t); // the host counter at a thread's next own event: its decrementer's, and the display's where it takes that
+    void own_events(PPC::core &c);
     void arm_dec(PPC::core &c, bool fired = false);
     // The decrementer deadline (time base) each thread's timer is armed for: arming writes the
     // virtual timer's registers, which the hypervisor traps, so only when it changes (~0: none).

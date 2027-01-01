@@ -155,7 +155,7 @@ void core::give_way() {
     PPC::core *const c = tls_cpu;
     // A CPU's own access to RAM only: one that reached a device is part done (a disc's transfer, started by the store).
     if (off || kept_direction == 2 || !c || !c->abandonable || !c->mem.external_check || !(c->regs.msr & PPC::MSR_EE) || !free_running.load(std::memory_order_acquire)) return;
-    if (dec_local) c->check_live_dec();
+    own_events(*c);
     if (iic.deliverable(c->regs.pir) == IIC::VECTOR_NONE && !std::atomic_ref<bool>(c->dec_pending).load(std::memory_order_acquire)) return;
     // The interrupt's return address is the instruction itself.
     const u64 next = c->regs.pc, taken = c->interrupts_taken;

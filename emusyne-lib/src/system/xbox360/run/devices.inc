@@ -146,6 +146,9 @@ u64 core::steady_at(u64 machine) const {
 
 // The display's events due at the timeline's time (gpu_thread: on the clock's thread, as each comes, none behind the GPU).
 bool core::clock_display(bool ahead) {
+    // Free running, two threads may find the same event due (own_events; the clock's, where the other has not come): one sends it.
+    if (display_sending.exchange(1, std::memory_order_acquire)) return true;
+    const struct sent { std::atomic<u32> &flag; ~sent() { flag.store(0, std::memory_order_release); } } done{display_sending};
     const u64 before = xenos_gpu.vblanks, unseen = xenos_gpu.vblanks_unseen;
     char why[200];
     if (!xenos_gpu.display_events(ahead ? rt_machine_at(host_clock.counter()) : machine_cycles, why, sizeof why, ahead)) {
@@ -160,6 +163,7 @@ bool core::clock_display(bool ahead) {
     }
     if (xenos_gpu.vblanks != before) {
         blanks_ahead += ahead;
+        (tls_cpu ? blanks_by_cpu : blanks_by_clock).fetch_add(1, std::memory_order_relaxed);
         const u64 real = rt_machine_at(host_clock.counter());
         // The field this blank leads into: when its picture is to be seen, the grid the window paces to.
         if (auto *grid = xenos_gpu.cp.renderer.field_due) {
@@ -217,12 +221,8 @@ bool core::device_timeline_step(u64 &until) {
     free_where[DEVICE].store(4, std::memory_order_relaxed);
     const u64 frame_end = free_end.load(std::memory_order_acquire);
     // The clock runs on past the frame's end: without a limit while thread 0's host is in the frame (whatever holds it
-    // there), CLOCK_PAST from where it left once it is out (a frontend that has stopped without a pause).
-    // XBOX360_CLOCK_PAST_FRAME=1 (a test switch): from the frame's end whoever is where, as before.
-    static const bool by_frame = test_env("XBOX360_CLOCK_PAST_FRAME") != nullptr;
-    const u64 past = by_frame ? frame_end + CLOCK_PAST
-                   : frame_running.load(std::memory_order_acquire) ? ~0ull : std::max(frame_end, frame_left.load(std::memory_order_acquire)) + CLOCK_PAST;
-    const u64 end = clock_runs_on && !free_hold.load(std::memory_order_acquire) ? past : frame_end;
+    // there), CLOCK_PAST from where it left once it is out (a frontend that has stopped without a pause): timeline_bound.
+    const u64 end = timeline_bound();
     const u64 began = machine_cycles;
     bool ok = true;
     u64 event;
@@ -244,7 +244,7 @@ bool core::device_timeline_step(u64 &until) {
             // host is in a frame: a ring run that holds the lock for 650 ms at a console's start is where these events must
             // go out at their time.
             // (XBOX360_BLANKS_AHEAD=2, a test switch: without that bound, as 09c7a308b had it, for XBOX360_TEST_PAUSE.)
-            const u64 due = xenos_gpu.display_due.load(std::memory_order_relaxed);
+            const u64 due = clocks_display_due();
             static const bool unbound = test_env("XBOX360_BLANKS_AHEAD") && test_env("XBOX360_BLANKS_AHEAD")[0] == '2';
             if (ahead_ok && (due <= end || unbound) && rt_machine_at(host_clock.counter()) >= due) {
                 if (blank_trail && !blank_trail_now.ahead_seen)
@@ -282,7 +282,13 @@ bool core::device_timeline_step(u64 &until) {
                 }
                 if (gpu_thread) {
                     xenos_gpu.clock = machine_cycles;
-                    if (ok && machine_cycles >= xenos_gpu.display_due) ok = clock_display();
+                    if (ok && machine_cycles >= clocks_display_due()) ok = clock_display();
+                    // The host GPU's device lost (display_events looks where this thread sends a blank): at each blank another sent.
+                    if (ok && xenos_gpu.vblanks != blanks_looked_at) {
+                        blanks_looked_at = xenos_gpu.vblanks;
+                        char why[200];
+                        if (const auto &r = xenos_gpu.cp.renderer; r.lost && r.lost(r.context, why, sizeof why)) cpu().stop("%s", why), ok = false;
+                    }
                 }
             }
         }
