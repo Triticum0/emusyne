@@ -65,20 +65,39 @@ void core::own_events(PPC::core &c) {
     // (A display register's write asks for a look too, with nothing to send.)
     if (const u64 at_blank = xenos_gpu.vblank_at; log && xenos_gpu.vblanks != sent && now > at_blank + CLOCK_PERIOD) {
         const auto ms = [&](u64 at) { return (static_cast<double>(at) - static_cast<double>(at_blank)) / 3.2e6; };
-        // (Waited for: the count is taken every 0.25 ms, and this stretch ends now.)
-        double ran = 0, seen = 0;
-        char on_core[96] = "its time on a core is not known";
-        if (log && host_clock.ran) {
-            for (const u64 until = host_clock.counter() + host_clock.counter_hz / 2000; host_clock.counter() < until;) {}
-            if (host_clock.ran(worker_of(c.regs.pir), rt_counter_at(looked), rt_counter_at(now), ran, seen))
-                std::snprintf(on_core, sizeof on_core, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
-        }
+        char on_core[96];
+        on_host_core(on_core, sizeof on_core, static_cast<u32>(c.regs.pir), looked, now);
         std::fprintf(stderr, "[late blank] frame %llu: %.2f ms late by its thread %u; its look before at %+.2f ms; guest pc %llx lr %llx, EE %d, HV %d; its last call %u from %+.2f to %+.2f; "
                              "its last wait for the GPU ended at %+.2f; %s; the host's counter %llu to %llu\n", static_cast<unsigned long long>(frames), ms(now), static_cast<u32>(c.regs.pir), ms(looked),
                      static_cast<unsigned long long>(c.regs.pc), static_cast<unsigned long long>(c.regs.lr), c.regs.msr & PPC::MSR_EE ? 1 : 0, c.regs.msr & PPC::MSR_HV ? 1 : 0,
                      own_call[c.regs.pir & 7].what, ms(own_call[c.regs.pir & 7].from), ms(own_call[c.regs.pir & 7].to), ms(own_gpu_wait[c.regs.pir & 7]), on_core, static_cast<unsigned long long>(rt_counter_at(looked)),
                      static_cast<unsigned long long>(rt_counter_at(now)));
     }
+}
+
+void core::on_host_core(char *text, size_t size, u32 t, u64 from, u64 to) {
+    std::snprintf(text, size, "its time on a core is not known");
+    if (!host_clock.ran) return;
+    // (Waited for: the count is taken every 0.25 ms, and the stretch ends now.)
+    double ran = 0, seen = 0;
+    for (const u64 until = host_clock.counter() + host_clock.counter_hz / 2000; host_clock.counter() < until;) {}
+    if (host_clock.ran(worker_of(t), rt_counter_at(from), rt_counter_at(to), ran, seen))
+        std::snprintf(text, size, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
+}
+
+// The vertical blank's interrupt as its thread takes it. Another thread that sends a blank on time makes it no earlier for the game
+// where this one is not there to take it.
+void core::note_blank_taken(PPC::core &c, u8) {
+    const u64 at = blank_told.exchange(0, std::memory_order_relaxed), now = rt_machine_at(host_clock.counter());
+    if (!at) return;
+    late_taken.note(now > at ? now - at : 0, frames);
+    static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
+    if (!log || now <= at + CLOCK_PERIOD) return;
+    char on_core[96];
+    on_host_core(on_core, sizeof on_core, static_cast<u32>(c.regs.pir), at, now);
+    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; guest pc %llx, where %u, parked %d; %s\n", static_cast<unsigned long long>(frames),
+                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c.regs.pir), static_cast<unsigned long long>(c.regs.pc), free_where[c.regs.pir & 7].load(std::memory_order_relaxed),
+                 free_parked[c.regs.pir & 7] ? 1 : 0, on_core);
 }
 
 // The calling thread's own vCPU timer, for its decrementer (free running at EL1): its handler

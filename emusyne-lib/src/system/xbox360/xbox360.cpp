@@ -972,6 +972,9 @@ bool core::graphics_interrupt(char *why, size_t why_size) {
         report_unmodelled("xbox360 Xenos", "the graphics interrupt raised while its routing (+0x104004C) is disabled or not yet written: dropped (inferred: bit 31 its enable, 0 at power-on)");
         return true;
     }
+    blank_vector.store(static_cast<u8>((route & 0x3f) << 2), std::memory_order_relaxed);
+    u64 none = 0;
+    blank_told.compare_exchange_strong(none, std::max<u64>(xenos_gpu.vblank_at, 1), std::memory_order_relaxed);
     interrupt_wakes(iic.raise(static_cast<u8>((route & 0x3f) << 2), (route >> 8) & 0x3f));
     return true;
 }

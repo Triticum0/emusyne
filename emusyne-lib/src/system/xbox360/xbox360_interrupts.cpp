@@ -36,7 +36,10 @@ void core::take_external(PPC::core &c, bool slice_start) {
                      c.regs.pir, iic.deliverable(c.regs.pir), static_cast<unsigned long long>(c.regs.pc),
                      static_cast<unsigned long long>(c.regs.msr), static_cast<unsigned long long>(c.regs.gpr[1]));
     if (c.regs.pir < THREADS)
-        if (const u8 v = iic.deliverable(c.regs.pir); v != IIC::VECTOR_NONE) irq_taken[c.regs.pir][(v >> 2) & 31].fetch_add(1, std::memory_order_relaxed);
+        if (const u8 v = iic.deliverable(c.regs.pir); v != IIC::VECTOR_NONE) {
+            irq_taken[c.regs.pir][(v >> 2) & 31].fetch_add(1, std::memory_order_relaxed);
+            if (v == blank_vector.load(std::memory_order_relaxed) && blank_told.load(std::memory_order_relaxed)) note_blank_taken(c, v);
+        }
     if (irq_latency && c.regs.pir < THREADS)
         if (const u64 raised = irq_raised[c.regs.pir].exchange(0, std::memory_order_relaxed)) {
             const double us = 1e6 * static_cast<double>(host_clock.counter() - std::min(host_clock.counter(), raised >> 1)) /
