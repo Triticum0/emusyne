@@ -151,7 +151,6 @@ bool copy_vertices(const shader &s, u64 met, const shader *ps, u64 ps_met, const
         const auto &f = s.vertex_reads[n];
         if (!shader::runs(f.guard, met)) continue;
         if (!vertex_format_known(f.format)) return fail(why, why_size, "a vertex fetch's format", f.format);
-        if (f.exp_adjust) return fail(why, why_size, "a vertex fetch's exponent adjust", static_cast<u32>(f.exp_adjust));
         use(f.slot);
         // The elements this fetch can reach: the draw's own indices, 0 and 1, those an earlier fetch's component names, or
         // any (the slot whole).
@@ -213,7 +212,6 @@ bool copy_vertices(const shader &s, u64 met, const shader *ps, u64 ps_met, const
         for (const auto &f : ps->vertex_reads) {
             if (!shader::runs(f.guard, ps_met)) continue;
             if (!vertex_format_known(f.format)) return fail(why, why_size, "a pixel shader's vertex fetch's format", f.format);
-            if (f.exp_adjust) return fail(why, why_size, "a pixel shader's vertex fetch's exponent adjust", static_cast<u32>(f.exp_adjust));
             use(f.slot), whole[f.slot / 32] |= 1u << f.slot % 32;
             report_unmodelled("xenos draw", "a vertex fetch in a pixel shader: its buffer whole, from the draw's vertex memory, by slot", f.slot);
         }

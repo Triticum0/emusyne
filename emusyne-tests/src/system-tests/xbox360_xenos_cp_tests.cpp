@@ -210,7 +210,24 @@ template struct pending_of<&XBOX360::XENOS::core::pending>;
 
 } // namespace
 
+// Indices in the draw packet itself: the same ones, in their order, read from the packet's place in RAM as an index buffer's are.
+void packet_index_tests() {
+    using namespace XBOX360::XENOS;
+    constexpr u32 AT = 0x7000;
+    const auto read = [](const packet_indices &p, u32 n) {
+        return index_at({ram.data() + p.base, 4 * size_t{p.words}}, n, (p.initiator >> 11) & 1, p.size >> 30);
+    };
+    put(AT, 2u << 16 | 7), put(AT + 4, 65000u << 16 | 3), put(AT + 8, 5);
+    const packet_indices narrow = indices_in_packet(5u << 16 | 1u << 6 | 4, AT, 2);
+    check(narrow.words == 3 && narrow.base == AT && (narrow.size & 0xffffff) == 5 && (narrow.initiator & 0xc0) == 0 && (narrow.initiator & 0x3f) == 4, "a packet's 16-bit indices");
+    check(read(narrow, 0) == 7 && read(narrow, 1) == 2 && read(narrow, 2) == 3 && read(narrow, 3) == 65000 && read(narrow, 4) == 5, "the low half's first");
+    put(AT, 0x00012345), put(AT + 4, 9);
+    const packet_indices wide = indices_in_packet(2u << 16 | 1u << 11 | 1u << 6 | 4, AT, 2);
+    check(wide.words == 2 && read(wide, 0) == 0x12345 && read(wide, 1) == 9, "a packet's 32-bit indices");
+}
+
 int main() {
+    packet_index_tests();
     polygon_mode_tests();
     shape_tests();
     strip_tests();

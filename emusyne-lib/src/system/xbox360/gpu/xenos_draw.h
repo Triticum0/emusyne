@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "helpers/int.h"
+#include "xenos_resolve_texel.h"
 #include "xenos_texture.h"
 #include "xenos_ucode.h"
 
@@ -76,7 +77,6 @@ struct shader {
     struct vertex_read {
         i32 guard;
         u32 offset, stride, format;
-        i32 exp_adjust;
         u32 slot;
     };
     struct texture_read {
@@ -1581,6 +1581,15 @@ struct texture_index {
 [[nodiscard]] u32 plain_shape(u32 initiator);
 [[nodiscard]] std::vector<u32> closed_loops(std::span<const u32> in, u32 reset);
 [[nodiscard]] u32 index_at(std::span<const u8> bytes, u32 n, bool wide, u32 endian);
+// A draw whose indices are in its packet, from `at` on in RAM (the words after its initiator: two 16-bit ones in each, the first in its low
+// half, or one of 32 bits), as a draw with indices from memory: that initiator, VGT_DMA_BASE and VGT_DMA_SIZE. `swap` is the packet's.
+struct packet_indices {
+    u32 initiator{}, base{}, size{}, words{};
+};
+[[nodiscard]] constexpr packet_indices indices_in_packet(u32 initiator, u32 at, u32 swap) {
+    const u32 count = initiator >> 16;
+    return {initiator & ~0xc0u, at, count | (swap & 3) << 30, (initiator >> 11) & 1 ? count : (count + 1) / 2};
+}
 
 // `pending`: resolves not in RAM yet; where the command reads their bytes it is linked to their
 // pictures or marked needs_settle (and not recorded). `textures`: the renderer's textures, where
@@ -1594,6 +1603,9 @@ bool capture(const u32 *file, const u8 *ram, u64 ram_size, const std::shared_ptr
              const std::shared_ptr<const shader> &ps, u32 initiator, u32 dma_base, u32 dma_size, render_command &out,
              bool &recorded, char *why, size_t why_size, const pending_list *pending = nullptr,
              texture_index *textures = nullptr);
+// A resolve's pair of formats goes by the general conversion. XBOX360_RESOLVE_GENERAL=1 (a test's): one with a path of its own too, whose
+// bytes must come out the same.
+[[nodiscard]] bool resolve_goes_general(const resolve_pair &p);
 // A memory export for the GPU (render_command::kind::memory_export): the vertex shader's state and
 // vertex streams as a draw's, the destination's bytes from `begin` (`bytes` long), the vertices
 // `indices`. needs_settle where a stream or the destination is in a pending resolve. `keep`: its destination may stay in the

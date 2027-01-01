@@ -15,6 +15,7 @@
 
 #include "system/xbox360/gpu/xenos_draw.h"
 #include "system/xbox360/gpu/xenos_export.h"
+#include "system/xbox360/gpu/xenos_texture.h"
 #include "system/xbox360/gpu/xenos_tiling.h"
 #include "system/xbox360/gpu/xenos_ucode.h"
 
@@ -401,6 +402,35 @@ int main() {
     check(U::parse(scalar, true, p, why, sizeof why) && p.steps.size() == 2 && p.steps[1].op.scalar_operands == 2 &&
               p.steps[1].op.scalar_a.component == ((0xe4u >> 6) + 3) % 4 && p.steps[1].op.scalar_b.component == (0xe4u & 3),
           "ADDs: a is src3's W lane, b its X lane");
+    // A vertex fetch's exponent adjust, and its signed numbers without a zero: what each component goes through.
+    {
+        std::vector<u32> fetches = VS;
+        check(U::parse(fetches, false, p, why, sizeof why) && !p.steps[0].vfetch.scaled, "a plain vertex fetch is not scaled");
+        const size_t at = 3u * p.steps[0].vfetch.at + 1;
+        const u32 plain = fetches[at] & ~(0x3fu << 24 | 0x3fu << 16 | 0xfu << 12);
+        const auto scale = [&](u32 format, u32 exponent, u32 how) {
+            fetches[at] = plain | (exponent & 0x3f) << 24 | format << 16 | how << 12;
+            check(U::parse(fetches, false, p, why, sizeof why), "it parses");
+            return U::fetch_scale_of(p.steps[0].vfetch);
+        };
+        U::fetch_scale s = scale(37, 3, 0);
+        check(p.steps[0].vfetch.scaled == U::SCALED && !p.steps[0].vfetch.no_zero && s.times == std::array<float, 4>{8.0f, 8.0f, 1.0f, 1.0f} && s.add == std::array<float, 4>{},
+              "32:32 floats times 2^3, what they lack as it is");
+        s = scale(6, static_cast<u32>(-2), 1);
+        check(!p.steps[0].vfetch.no_zero && s.times == std::array<float, 4>{0.25f, 0.25f, 0.25f, 0.25f}, "8:8:8:8 times 2^-2");
+        s = scale(7, 0, 5);
+        const auto of = [&](u32 c, float v) { return (v + s.add[c]) * s.times[c]; };
+        check(p.steps[0].vfetch.no_zero && of(0, 511.0f) == 1.0f && of(1, -512.0f) == -1.0f && std::fabs(of(2, 0.0f) - 0.5f / 511.5f) < 1e-9f && of(3, 1.0f) == 1.0f && of(3, -2.0f) == -1.0f,
+              "signed 10:10:10:2 without a zero: -1 to 1, 0 a half step");
+        scale(7, 0, 4);
+        check(!p.steps[0].vfetch.scaled, "unsigned: the field says nothing");
+        scale(7, 0, 7);
+        check(!p.steps[0].vfetch.scaled, "nor for whole numbers");
+        scale(37, 0, 5);
+        check(!p.steps[0].vfetch.scaled, "nor for floats");
+        fetches[at + 1] = (fetches[at + 1] & 0xffu) | (static_cast<u32>(-3) & 0x7fffff) << 8;
+        check(U::parse(fetches, false, p, why, sizeof why) && p.steps[0].vfetch.offset == static_cast<u32>(-3), "an offset before its element");
+    }
     // A kill (kills_eq) parses in a pixel shader, and is refused in a vertex shader.
     scalar[9] = (35u << 26) | (0x0f << 16);
     check(U::parse(scalar, true, p, why, sizeof why), "a pixel shader's kill parses");
@@ -538,6 +568,157 @@ int main() {
         check(ran && vertices == VERTICES, "the copy shader runs for each vertex");
         check(written.size() == 1 && written[0].first == DST && written[0].second == 64 * VERTICES, "it writes one range, 64 bytes a vertex");
         check(std::memcmp(ram.data() + SRC, ram.data() + DST, 64 * VERTICES) == 0, "the copy is byte for byte");
+
+        // From before each element: by an index more and an offset 16 words back, the same.
+        {
+            U::program back = p;
+            for (auto &st : back.steps)
+                if (st.what == U::step::kind::vertex_fetch) st.vfetch.offset -= 16;
+            std::fill(ram.begin() + DST, ram.begin() + DST + 64 * VERTICES, u8{0});
+            r.vs = &back;
+            file[0x2102] = 1; // VGT_INDX_OFFSET
+            written.clear();
+            const bool moved = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+            check(moved && std::memcmp(ram.data() + SRC, ram.data() + DST + 64, 64 * (VERTICES - 1)) == 0, "offsets before their elements");
+            file[0x2102] = 0, r.vs = &p;
+        }
+
+        // The same elements into the packed formats, and by swaps of more than an element: each byte where its word's swap puts it.
+        for (u32 i = 0; i < 32 * VERTICES; ++i) ram[SRC + 2 * i] = 0, ram[SRC + 2 * i + 1] = static_cast<u8>(i * 5 % 37);
+        struct packed { u32 format; std::array<u32, 4> bits; };
+        for (const packed &f : {packed{2, {8, 0, 0, 0}}, {3, {5, 5, 5, 1}}, {4, {5, 6, 5, 0}}, {5, {5, 5, 6, 0}}, {10, {8, 8, 0, 0}}, {15, {4, 4, 4, 4}}, {16, {11, 11, 10, 0}},
+                                {17, {10, 11, 11, 0}}, {24, {16, 0, 0, 0}}, {55, {11, 11, 10, 0}}})
+            for (u32 endian = 0; endian < 4; ++endian) {
+                std::fill(ram.begin() + DST, ram.begin() + DST + 64 * VERTICES + 16, u8{0xaa});
+                file[0x4000 + 4 * 5 + 2] = 0x4b000000u | (2u << 16) | (f.format << 8) | endian;
+                written.clear();
+                const u32 size = (f.bits[0] + f.bits[1] + f.bits[2] + f.bits[3]) / 8, places = endian == 1 ? 1 : endian == 2 ? 3 : endian == 3 ? 2 : 0;
+                bool right = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+                if (!right) std::printf("  (%s)\n", why);
+                std::vector<u8> expected(64 * VERTICES + 16, u8{0xaa});
+                for (u32 e = 0; e < 8 * VERTICES; ++e) {
+                    u32 d = 0;
+                    for (u32 k = 0, at = 0; k < 4 && f.bits[k]; at += f.bits[k++]) d |= std::min<u32>(ram[SRC + 8 * e + 2 * k + 1], (1u << f.bits[k]) - 1) << at;
+                    for (u32 k = 0; k < size; ++k) expected[(size * e + k) ^ places] = static_cast<u8>(d >> (8 * k));
+                }
+                char what[96];
+                std::snprintf(what, sizeof what, "exports of format %u, endian %u", f.format, endian);
+                check(right && std::equal(expected.begin(), expected.end(), ram.begin() + DST), what);
+            }
+    }
+
+    // A memory export's texture fetches: a 64x64 texture of each format, fetched at a texel a vertex by point and written as four
+    // floats, against the same texture decoded whole as the renderer decodes it.
+    {
+        U::program copy;
+        check(U::parse(COPY_VS, false, copy, why, sizeof why), "the copy shader parses");
+        U::program e;
+        e.memory_export = true;
+        U::step coordinates, fetch, hand_on, end;
+        coordinates.what = U::step::kind::vertex_fetch;
+        coordinates.vfetch.slot = 95, coordinates.vfetch.format = 37, coordinates.vfetch.stride = 2, coordinates.vfetch.dst_reg = 3;
+        coordinates.vfetch.dst_swizzle = {0, 1, U::ZERO, U::ZERO};
+        fetch.what = U::step::kind::texture_fetch;
+        fetch.tfetch.src_reg = 3, fetch.tfetch.dst_reg = 2, fetch.tfetch.src_swizzle = {0, 1, 2}, fetch.tfetch.dst_swizzle = {0, 1, 2, 3};
+        fetch.tfetch.dimension = 1, fetch.tfetch.denormalized = true;
+        end.what = U::step::kind::export_end;
+        e.steps = {coordinates, fetch};
+        for (const auto &st : copy.steps)
+            if (st.what == U::step::kind::alu && st.op.exporting && st.op.vector_dest == 32) {
+                e.steps.push_back(st); // eA = c5 + (0, r0.x, 0, 0)
+                break;
+            }
+        for (const auto &st : copy.steps)
+            if (st.what == U::step::kind::alu && st.op.exporting && st.op.vector_dest == 33) {
+                hand_on = st;
+                break;
+            }
+        hand_on.op = {};
+        hand_on.op.exporting = true, hand_on.op.vector_op = U::V_MAX, hand_on.op.vector_dest = 33, hand_on.op.vector_mask = 0xf;
+        for (auto &s : {&hand_on.op.src[0], &hand_on.op.src[1]}) s->temporary = true, s->index = 2, s->swizzle = {0, 1, 2, 3};
+        e.steps.push_back(hand_on), e.steps.push_back(end);
+        constexpr u32 TEXELS = 0x10000, PLACES = 0x1000, DST = 0x8000, SIDE = 64, VERTICES = 40;
+        using namespace XBOX360::XENOS;
+        for (const u32 format : {TF_8, TF_8_8_8_8, TF_5_6_5, TF_6_5_5, TF_1_5_5_5, TF_4_4_4_4, TF_Y1_CR_Y0_CB, TF_16, TF_16_16, TF_16_16_16_16, TF_32_32, TF_2_10_10_10, TF_10_11_11, TF_11_11_10, TF_DXT1,
+                                 TF_DXT2_3, TF_DXT4_5, TF_DXT5A, TF_DXN, TF_24_8, TF_24_8_FLOAT})
+            for (const bool tiled : {false, true}) {
+                std::vector<u8> ram(0x40000);
+                for (u32 i = TEXELS; i < ram.size(); ++i) ram[i] = static_cast<u8>((i * 2654435761u) >> 23);
+                std::vector<u32> file(0x5000);
+                file[0x4000 + 4 * 255 + 1] = std::bit_cast<u32>(1.0f);
+                file[0x4000 + 4 * 5 + 0] = 0x40000000u | (DST / 4), file[0x4000 + 4 * 5 + 1] = 0x4b000000u;
+                file[0x4000 + 4 * 5 + 2] = 0x4b072602u, file[0x4000 + 4 * 5 + 3] = 0x4b000000u | VERTICES; // 32:32:32:32 float, 8 in 32
+                std::vector<std::array<u32, 2>> places(VERTICES);
+                for (u32 v = 0; v < VERTICES; ++v) {
+                    places[v] = {v * 37 % SIDE, v * 23 % SIDE};
+                    for (u32 k = 0; k < 2; ++k) {
+                        const u32 w = std::byteswap(std::bit_cast<u32>(static_cast<float>(places[v][k]) + 0.5f));
+                        std::memcpy(ram.data() + PLACES + 8 * v + 4 * k, &w, 4);
+                    }
+                }
+                file[0x4800 + 190] = PLACES | 3u, file[0x4800 + 191] = (2 * VERTICES) << 2 | 2u;
+                u32 *c = &file[0x4800];
+                c[0] = 2u | (SIDE / 32) << 22 | (tiled ? 1u << 31 : 0u), c[1] = TEXELS | format | 1u << 6, c[2] = (SIDE - 1) | (SIDE - 1) << 13;
+                c[3] = (0u | 1u << 3 | 2u << 6 | 3u << 9) << 1, c[5] = 1u << 9; // (unsigned, points, 2D)
+                XBOX360::XENOS::export_run r;
+                r.vs = &e, r.file = file.data(), r.ram = ram.data(), r.ram_size = ram.size(), r.initiator = (VERTICES << 16) | (2u << 6) | 1u;
+                std::vector<std::pair<u32, u32>> written;
+                u64 vertices = 0;
+                bool right = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+                if (!right) std::printf("  (%s)\n", why);
+                // The whole texture by the decoders, or word by word where the renderer has its own.
+                std::vector<u32> bytes(SIDE * SIDE);
+                const u8 *const from = ram.data() + TEXELS;
+                const size_t size = ram.size() - TEXELS;
+                if (texture_packed16(format)) decode_packed16(format, from, size, SIDE, SIDE, SIDE, 1, tiled, bytes.data());
+                if (texture_compressed(format)) decode_compressed(format, from, size, SIDE, SIDE, SIDE, 1, tiled, bytes.data());
+                for (u32 v = 0; v < VERTICES && right; ++v) {
+                    const auto [x, y] = places[v];
+                    std::array<float, 4> got, want{0, 0, 0, 1};
+                    for (u32 k = 0; k < 4; ++k) {
+                        u32 w;
+                        std::memcpy(&w, ram.data() + DST + 16 * v + 4 * k, 4);
+                        got[k] = std::bit_cast<float>(std::byteswap(w));
+                    }
+                    if (texture_packed16(format) || texture_compressed(format))
+                        for (u32 k = 0; k < 4; ++k) want[k] = static_cast<float>((bytes[y * SIDE + x] >> (8 * k)) & 0xff) / 255.0f;
+                    else {
+                        const u32 log2 = texel_bytes_log2(format), at = (tiled ? tiled_offset_2d(x, y, SIDE, log2) : y * SIDE + x) << log2;
+                        const auto word = [&](u32 a) {
+                            u32 w;
+                            std::memcpy(&w, from + (a & ~3u), 4);
+                            return ((w & 0x00ff00ffu) << 8) | ((w >> 8) & 0x00ff00ffu);
+                        };
+                        const u32 w = word(at) >> (8 * (at & 3));
+                        const auto part = [](u32 n, u32 bits) { return static_cast<float>(static_cast<double>(n & ((u64{1} << bits) - 1)) / static_cast<double>((u64{1} << bits) - 1)); };
+                        switch (format) {
+                            case TF_8: want[0] = part(w, 8); break;
+                            case TF_8_8_8_8: want = {part(w, 8), part(w >> 8, 8), part(w >> 16, 8), part(w >> 24, 8)}; break;
+                            case TF_16: want[0] = part(w, 16); break;
+                            case TF_16_16: want[0] = part(w, 16), want[1] = part(w >> 16, 16); break;
+                            case TF_16_16_16_16: want = {part(w, 16), part(w >> 16, 16), part(word(at + 4), 16), part(word(at + 4) >> 16, 16)}; break;
+                            case TF_32_32: want[0] = part(w, 32), want[1] = part(word(at + 4), 32); break;
+                            case TF_2_10_10_10: want = {part(w, 10), part(w >> 10, 10), part(w >> 20, 10), part(w >> 30, 2)}; break;
+                            case TF_10_11_11: want = {part(w, 11), part(w >> 11, 11), part(w >> 22, 10), 1}; break;
+                            case TF_11_11_10: want = {part(w, 10), part(w >> 10, 11), part(w >> 21, 11), 1}; break;
+                            case TF_24_8: want[0] = part(w >> 8, 24); break;
+                            default: want[0] = (w >> 28) ? std::ldexp(1.0f + static_cast<float>((w >> 8) & 0xfffff) / 1048576.0f, static_cast<int>(w >> 28) - 15)
+                                                         : std::ldexp(static_cast<float>((w >> 8) & 0xfffff), -34);
+                        }
+                    }
+                    // What the format lacks, from its last component.
+                    const u32 has = format == TF_8 || format == TF_16 || format == TF_DXT5A || format == TF_24_8 || format == TF_24_8_FLOAT ? 1
+                                    : format == TF_16_16 || format == TF_32_32 || format == TF_DXN                                           ? 2
+                                    : format == TF_5_6_5 || format == TF_6_5_5 || format == TF_10_11_11 || format == TF_11_11_10             ? 3
+                                                                                                                                             : 4;
+                    for (u32 k = has; k < 4; ++k) want[k] = want[has - 1];
+                    for (u32 k = 0; k < 4; ++k) right &= std::fabs(got[k] - want[k]) <= 1e-6f;
+                    if (!right) std::printf("  format %u at %u,%u: %g %g %g %g, not %g %g %g %g\n", format, x, y, got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3]);
+                }
+                char what[96];
+                std::snprintf(what, sizeof what, "an export's fetch of a texture of format %u, %s", format, tiled ? "tiled" : "linear");
+                check(right, what);
+            }
     }
 
     // A memory export's loops (Rise of the Tomb Raider's ambient light, on 17559: a compute pass that blends

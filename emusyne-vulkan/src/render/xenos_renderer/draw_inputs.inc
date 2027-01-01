@@ -10,7 +10,7 @@ constexpr bool format_in(u32 format) { return ((u64{1} << FORMATS) | ...) >> (fo
 // Whether the texels are decoded with their signs already, or carry a sign and value of their own; and the first with their exponent
 // adjust too, but for those that stay as they are (X::texture_ten_words, texture_sixteen_words). (Signed bytes are texels of a
 // signed format, the exponent adjust the shader's: X::texture_signed_bytes.)
-bool fetch_decoded(u32 format) { return format_in<24, 25, 26, 7, 54, 16, 17, 55, 56>(format); }
+bool fetch_decoded(u32 format) { return format_in<24, 25, 26, 33, 34, 35, 7, 54, 16, 17, 55, 56>(format); }
 
 bool fetch_float(u32 format) { return format_in<22, 23, 27, 28, 29, 30, 31, 32, 36, 37, 38>(format); }
 
@@ -201,6 +201,13 @@ constexpr VkPipelineStageFlags SAMPLING_STAGES = VK_PIPELINE_STAGE_VERTEX_SHADER
 struct export_push {
     u32 count, dest_begin, dest_bytes, unused;
 };
+
+// A resolve whose pair of formats has no path of its own (xenos_resolve_texel.h), and how its target's pixels lie in the host's words:
+// 0 8:8:8:8, 1 10:10:10:2, 2 four halves, 3 four 32-bit floats, 4 one, 5 two.
+bool resolve_general(const X::render_command &c) {
+    return !(c.reg(CTX::RB_COPY_DEST_INFO) & 8) && X::resolve_goes_general(X::resolve_pair::of((c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf, c.depth_resolve(), c.reg(CTX::RB_COPY_CONTROL), c.reg(CTX::RB_COPY_DEST_INFO)));
+}
+u32 resolve_host_pixel(u32 format, bool float32) { return format <= 1 ? 0 : format == 2 ? 1 : format == 0xe ? 4 : format == 0xf ? 5 : float32 ? 3 : 2; }
 
 // xenos_resolve.comp's and xenos_untile.comp's push constants.
 struct resolve_push {

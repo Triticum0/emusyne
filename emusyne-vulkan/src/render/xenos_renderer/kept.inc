@@ -61,6 +61,21 @@ u32 xenos_renderer::store_encoded(const readback &r, u8 *out, const u8 *check) {
         report_skips();
         return differ;
     }
+    if (r.info & 8) {
+        // A 3D texture's slice, 32-bit texels by the 3D layout (the processor's conversion the same way).
+        const u32 z = (r.info >> 4) & 7;
+        for (u32 y = r.rect_y; y < y_end; ++y)
+            for (u32 x = r.rect_x; x < x_end; ++x) {
+                const size_t t = 4 * size_t{X::tiled_offset_3d_32(x, y, z) - (z >> 2) * 4096};
+                if (t + 4 > limit) { ++skipped_limit; continue; }
+                if (t < from || t + 4 > end) { ++skipped_range; continue; }
+                if (check) differ += std::memcmp(check + t, enc + (t - from), 4) != 0;
+                std::memcpy(out + t, enc + (t - from), 4);
+            }
+        jsm::g_ram_write_log.note(out, limit);
+        report_skips();
+        return differ;
+    }
     for (u32 my = r.rect_y >> 5; my <= (y_end - 1) >> 5; ++my) {
         const u32 y0 = std::max(r.rect_y, my << 5), y1 = std::min(y_end, (my + 1) << 5);
         for (u32 mx = r.rect_x >> 5; mx <= (x_end - 1) >> 5; ++mx) {
@@ -266,7 +281,7 @@ bool xenos_renderer::flush_encodes(VkCommandBuffer cb, VkDescriptorPool pool, ba
                                     ? VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &from_picture, nullptr, nullptr}
                                     : VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[i], nullptr};
                 vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
-                if (const VkPipeline own = e.words ? words_pipeline : pictured ? resolve_direct_pipelines[0] : resolve_pipeline; own != bound)
+                if (const VkPipeline own = e.words ? words_pipeline : pictured ? resolve_direct_pipelines[0] : e.general ? general_resolves() : resolve_pipeline; own != bound)
                     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bound = own);
                 const VkPipelineLayout own_layout = pictured ? resolve_direct_layout : resolve_layout;
                 if (!first) {

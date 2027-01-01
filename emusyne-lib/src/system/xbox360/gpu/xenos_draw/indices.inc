@@ -286,6 +286,7 @@ void fetch_indices(const UCODE::program &p, u64 met, std::vector<fetch_index> &k
             if (runs) {
                 const auto &f = st.vfetch;
                 if (!depth && f.src_reg < held.size()) mine = held[f.src_reg][f.src_component & 3];
+                if (static_cast<i32>(f.offset) < 0) mine = {}; // (from before its element: the slot whole)
                 const u32 count = fetch_components(f.format);
                 const bool whole = fetch_whole_numbers(f.format);
                 for (u32 c = 0; c < 4; ++c) {
@@ -293,8 +294,8 @@ void fetch_indices(const UCODE::program &p, u64 met, std::vector<fetch_index> &k
                     if (from == UCODE::KEEP) continue;
                     fetch_index to{};
                     if (from == UCODE::ZERO || from == UCODE::ONE || (from < 4 && count && from >= count)) to = FLAG;
-                    else if (from < 4 && whole && !f.integer && !f.is_signed) to = FLAG;
-                    else if (from < 4 && whole && f.integer && mine.kind == FETCH_BY_VERTEX && sure && !depth && kinds.size() < 0xffff)
+                    else if (from < 4 && whole && !f.integer && !f.is_signed && !f.scaled) to = FLAG;
+                    else if (from < 4 && whole && f.integer && !f.scaled && mine.kind == FETCH_BY_VERTEX && sure && !depth && kinds.size() < 0xffff)
                         to = {FETCH_BY_FETCHED, from, static_cast<u16>(kinds.size())};
                     write(f.dst_reg, c, to, sure);
                 }

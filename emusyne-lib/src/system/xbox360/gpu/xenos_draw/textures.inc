@@ -140,6 +140,8 @@ bool copy_textures(const shader &s, u64 met, const u8 *ram, u64 ram_size, render
         if (format != TF_8_8_8_8 && format != TF_8 && format != TF_8_8 && !texture_as16(format) && !texture_packed16(format) && !texture_float_texels(format) && !texture_float_vector(format) &&
             !texture_normalised(format) && !texture_compressed(format))
             return fail(why, why_size, "a texture's format", format);
+        if (texture_422(format)) report_unmodelled("xenos draw", "a 4:2:2 video texture: red Cr, green Y, blue and alpha Cb, as Xenia's (no game seen with one)", format);
+        if (texture_normalised32(format)) report_unmodelled("xenos draw", "a texture of 32-bit numbers: each to the nearest 32-bit float (no game seen with one)", format);
         if (texture_depth(format))
             report_unmodelled("xenos draw", "a depth texture (24:8): its depth as one red float, the stencil not read", format);
         if (texture_half_expand(format))

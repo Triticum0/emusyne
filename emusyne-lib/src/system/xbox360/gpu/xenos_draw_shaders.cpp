@@ -41,7 +41,9 @@ std::shared_ptr<shader> parse_shader(bool pixel, std::vector<u32> words) {
                 const auto &f = st.vfetch;
                 s->vertex_steps.push_back(static_cast<u16>(n));
                 if (f.slot < 96) s->fetch_parts |= 1u << 2 * f.slot / command_registers::FETCH_PART;
-                s->vertex_reads.push_back({st.guard, f.offset, f.stride, f.format, f.exp_adjust, f.slot});
+                s->vertex_reads.push_back({st.guard, f.offset, f.stride, f.format, f.slot});
+                if (f.no_zero) report_unmodelled("xenos draw", "signed vertex numbers without a zero: (v + 1/2) / (2^(n-1) - 1/2), as Xenia's documentation (no game seen with them)", f.format);
+                else if (f.scaled) report_unmodelled("xenos draw", "a vertex fetch's exponent adjust: its numbers times 2^n (no game seen with one)", static_cast<u32>(f.exp_adjust));
             }
             if (st.what == UCODE::step::kind::texture_fetch) {
                 s->texture_steps.push_back(static_cast<u16>(n));

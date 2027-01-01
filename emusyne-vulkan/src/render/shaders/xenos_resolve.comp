@@ -118,7 +118,8 @@ layout(push_constant) uniform Push {
     // 7 8:8:8:8, 8 10:11:11, 9 11:11:10 (unsigned normalised), 10 and 11 16:16:16:16 as unsigned or
     // signed integers, 12 8:8:8:8 into a 16-bit packed format (unsigned normalised, the format in
     // flags bits 8-13, two bytes a texel, written into its word atomically), 13 8:8:8:8 into 8 (its
-    // red byte, one byte a texel, the same way), 14 a 32:32 float target into 32:32, 32 or 16:16 float.
+    // red byte, one byte a texel, the same way), 14 a 32:32 float target into 32:32, 32 or 16:16 float, 15 any other pair (a
+    // build of its own, GENERAL: in the others' it would cost each of them registers).
     // mode: the endian swap (RB_COPY_DEST_INFO bits 0-1). flags: 1 red and blue swapped, 2 the
     // host's depth 32-bit float (else 24-bit normalised in the low bits), 4 the guest's depth 20e4,
     // 8 (kinds 1-4) the pixels 10:10:10:2 words (red bits 0-9 ... alpha 30-31), not halves; 16
@@ -131,7 +132,7 @@ layout(push_constant) uniform Push {
     float scale; // 2^(the exponent bias), the half-float kinds'
     uint dest_offset; // the destination's first byte in the copy (a region joining several)
     // SOURCE 1-4: bits 0-3 how a colour target's pixel is laid in words (its host format: 0 8:8:8:8, 1 10:10:10:2, 2 four
-    // halves, 3 four 32-bit floats, 4 one, 5 two); 4-7 how many samples are averaged (0: one is taken), 8-11 which one.
+    // halves, 3 four 32-bit floats, 4 one, 5 two); 4-7 how many samples are averaged (0: one is taken), 8-11 which one, or the first of them.
     // SOURCE 1-2, bit 24: `target` is not the surface resolved but the colour target that wrote its EDRAM last, of another
     // MSAA mode or format over the same tiles; the surface's samples are read from it where EDRAM holds them. Bits 12-13 the
     // surface's samples a pixel across and down, less one, 14-15 the target's; 16-19 the target's kind of word and 20-23 the
@@ -248,7 +249,7 @@ void load_pixel(uint x, uint y) {
         if (average == 0) c = through(at, one);
         else {
             c = vec4(0.0);
-            for (int s = 0; s < average; ++s) c += through(at, s);
+            for (int s = 0; s < average; ++s) c += through(at, one + s);
             c /= float(average);
         }
     } else {
@@ -258,7 +259,7 @@ void load_pixel(uint x, uint y) {
         if (average == 0) c = texelFetch(target, at, one);
         else {
             c = vec4(0.0);
-            for (int s = 0; s < average; ++s) c += texelFetch(target, at, s);
+            for (int s = 0; s < average; ++s) c += texelFetch(target, at, one + s);
             c /= float(average);
         }
 #endif
@@ -440,11 +441,109 @@ void store_texel(uint gx, uint gy, uint texel_log2, uvec2 words) {
 }
 #endif
 
+#ifdef GENERAL
+// Any pair of formats (kind 15), step by step as xenos_resolve_texel.h, which the processor's side and the tests use: flags bits 8-13
+// the destination's format, 14-16 the number type, 17 raw, 20-23 the host's pixel (as `source` says it), 24-27 the target's format.
+uvec4 fields_of(uint format) {
+    switch (format) {
+        case 2u: return uvec4(8u, 0u, 0u, 0u);
+        case 3u: return uvec4(5u, 5u, 5u, 1u);
+        case 4u: return uvec4(5u, 6u, 5u, 0u);
+        case 5u: return uvec4(5u, 5u, 6u, 0u);
+        case 7u: case 54u: return uvec4(10u, 10u, 10u, 2u);
+        case 10u: return uvec4(8u, 8u, 0u, 0u);
+        case 15u: return uvec4(4u);
+        case 16u: case 55u: return uvec4(11u, 11u, 10u, 0u);
+        case 17u: case 56u: return uvec4(10u, 11u, 11u, 0u);
+        case 24u: case 30u: return uvec4(16u, 0u, 0u, 0u);
+        case 25u: case 31u: return uvec4(16u, 16u, 0u, 0u);
+        case 26u: case 32u: return uvec4(16u);
+        case 36u: return uvec4(32u, 0u, 0u, 0u);
+        case 37u: return uvec4(32u, 32u, 0u, 0u);
+        case 38u: return uvec4(32u);
+        default: return uvec4(8u); // 6, 14, 50
+    }
+}
+uint general_field(float v, uint bits, uint number) {
+    const uint mask = (1u << bits) - 1u;
+    const float c = is_nan(v) ? 0.0 : v, most = float(mask), half_most = float(mask >> 1);
+    if (number == 0u) return uint(roundEven(clamp(c, 0.0, 1.0) * most));
+    if (number == 2u) return uint(roundEven(clamp(c, 0.0, most)));
+    return uint(int(roundEven(number == 1u ? clamp(c, -1.0, 1.0) * half_most : clamp(c, -half_most - 1.0, half_most)))) & mask;
+}
+// The target's pixel as four values, what its format lacks as 0 and alpha 1.
+vec4 general_values() {
+    const uint form = (p.flags >> 20) & 15u;
+    if (form == 0u) return vec4(uvec4(pixel(1u, 0u)) >> uvec4(0u, 8u, 16u, 24u) & 0xffu) / 255.0;
+    if (form == 1u) {
+        const uint w = pixel(1u, 0u);
+        return vec4(vec3(uvec3(w, w >> 10, w >> 20) & 0x3ffu) / 1023.0, float(w >> 30) / 3.0);
+    }
+    if (form == 2u) return vec4(unpackHalf2x16(pixel(2u, 0u)), unpackHalf2x16(pixel(2u, 1u)));
+    if (form == 3u) return uintBitsToFloat(uvec4(pixel(4u, 0u), pixel(4u, 1u), pixel(4u, 2u), pixel(4u, 3u)));
+    if (form == 4u) return vec4(uintBitsToFloat(pixel(1u, 0u)), 0.0, 0.0, 1.0);
+    return vec4(uintBitsToFloat(pixel(2u, 0u)), uintBitsToFloat(pixel(2u, 1u)), 0.0, 1.0);
+}
+uint general_7e3(float f) {
+    const float c = is_nan(f) ? 0.0 : clamp(f, 0.0, 31.875);
+    if (c < 0.25) return uint(roundEven(c * 512.0));
+    const uint b = floatBitsToUint(c), m = b & 0x7fffffu;
+    return min((((b >> 23) - 124u) << 7) + ((m + 0x7fffu + ((m >> 16) & 1u)) >> 16), 0x3ffu);
+}
+uvec4 general_raw(vec4 v) {
+    const uint format = (p.flags >> 24) & 15u;
+    if ((p.flags & 1u) != 0u) v = v.zyxw;
+    if (format <= 1u) return uvec4(general_field(v.x, 8u, 0u) | general_field(v.y, 8u, 0u) << 8 | general_field(v.z, 8u, 0u) << 16 | general_field(v.w, 8u, 0u) << 24, 0u, 0u, 0u);
+    if (format == 2u) return uvec4(general_field(v.x, 10u, 0u) | general_field(v.y, 10u, 0u) << 10 | general_field(v.z, 10u, 0u) << 20 | general_field(v.w, 2u, 0u) << 30, 0u, 0u, 0u);
+    if (format == 3u || format == 12u) return uvec4(general_7e3(v.x) | general_7e3(v.y) << 10 | general_7e3(v.z) << 20 | general_field(v.w, 2u, 0u) << 30, 0u, 0u, 0u);
+    if (format == 4u || format == 5u) {
+        uvec4 f;
+        for (int i = 0; i < 4; ++i) f[i] = general_field(v[i] / 32.0, 16u, 1u);
+        return uvec4(f.x | f.y << 16, format == 5u ? f.z | f.w << 16 : 0u, 0u, 0u);
+    }
+    if (format == 6u || format == 7u) return uvec4(float_to_half(v.x) | float_to_half(v.y) << 16, format == 7u ? float_to_half(v.z) | float_to_half(v.w) << 16 : 0u, 0u, 0u);
+    return uvec4(floatBitsToUint(v.x), format == 15u ? floatBitsToUint(v.y) : 0u, 0u, 0u);
+}
+void general(uint gx, uint gy) {
+    const uint format = (p.flags >> 8) & 63u, number = (p.flags >> 14) & 7u;
+    const uvec4 fields = fields_of(format);
+    const uint size = fields.x + fields.y + fields.z + fields.w, texel_log2 = uint(findMSB(size)) - 3u;
+    vec4 v = general_values();
+    uvec4 words = uvec4(0u);
+    if ((p.flags & 0x20000u) != 0u) words = general_raw(v);
+    else {
+        v *= p.scale;
+        if ((p.flags & 1u) != 0u) v = v.zyxw;
+        uint at = 0u;
+        for (int i = 0; i < 4; ++i) {
+            if (fields[i] == 0u) continue;
+            words[at >> 5] |= (number != 7u ? general_field(v[i], fields[i], number) : fields[i] == 16u ? float_to_half(v[i]) : floatBitsToUint(v[i])) << (at & 31u);
+            at += fields[i];
+        }
+    }
+    // Into the copy: in whole words by the endian mode (4 and 5: the words of 64 and 128 bits change places too), or within one.
+    const uint at = tiled_offset_2d(gx, gy, p.pitch, texel_log2) << texel_log2, others = p.mode == 4u ? 1u : p.mode == 5u ? 3u : 0u, mode = p.mode > 3u ? 2u : p.mode;
+    if ((at & ~3u) + max(4u, 1u << texel_log2) > p.memory_bytes) return;
+    const uint w = (p.dest_offset + at) >> 2;
+    if (texel_log2 >= 2u) {
+        for (uint k = 0u; k < (1u << (texel_log2 - 2u)); ++k) memory[(w + k) ^ others] = swap_word(words[k], mode);
+        return;
+    }
+    const uint shift = 8u * ((p.dest_offset + at) & 3u), mask = (1u << size) - 1u;
+    atomicAnd(memory[w ^ others], ~swap_word(mask << shift, mode));
+    atomicOr(memory[w ^ others], swap_word(words.x << shift, mode));
+}
+#endif
+
 void main() {
     const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
     if (x >= p.rect_w || y >= p.rect_h) return;
     const uint gx = p.rect_x + x, gy = p.rect_y + y;
     load_pixel(x, y);
+#ifdef GENERAL
+    general(gx, gy);
+    return;
+#endif
     if (p.kind == 14u) {
         // A 32:32 float target's two floats (two words a pixel) into 32:32 float (37: both words, an
         // 8-byte texel), 32-bit float (36: red) or 16:16 float (31: red the low half), the format in

@@ -157,6 +157,50 @@ void packed_sixteen() {
             }
 }
 
+// 4:2:2 video: a pair's word holds two lumas and the chroma both read; and 32-bit numbers, by sign and number format.
+void video_and_numbers() {
+    constexpr u32 pitch = 64, width = 62, height = 35;
+    const auto swapped = [](u32 at, u32 endian) { return at ^ (endian == 1 ? 1 : endian == 2 ? 3 : endian == 3 ? 2 : 0); };
+    for (const bool tiled : {false, true})
+        for (u32 endian = 0; endian < 4; ++endian) {
+            std::vector<u8> mem(64 * 1024);
+            std::vector<u32> out(size_t{width} * height);
+            for (const auto &[format, lumas, chroma_blue, chroma_red] : {std::array<u32, 4>{TF_CR_Y1_CB_Y0, 0, 1, 3}, std::array<u32, 4>{TF_Y1_CR_Y0_CB, 1, 0, 2}}) {
+                bool right = true;
+                for (const auto &[x, y] : {std::pair{0u, 0u}, {2u, 0u}, {32u, 3u}, {60u, 34u}, {14u, 33u}}) {
+                    std::fill(mem.begin(), mem.end(), u8{0});
+                    const u32 at = 2 * (tiled ? tiled_offset_2d(x, y, pitch, 1) : y * pitch + x);
+                    mem[swapped(at + lumas, endian)] = 0x21, mem[swapped(at + lumas + 2, endian)] = 0x43;
+                    mem[swapped(at + chroma_blue, endian)] = 0x65, mem[swapped(at + chroma_red, endian)] = 0x87;
+                    decode_packed16(format, mem.data(), mem.size(), pitch, width, height, endian, tiled, out.data());
+                    for (u32 k = 0; k < out.size(); ++k) right &= out[k] == (k == y * width + x ? 0x65652187u : k == y * width + x + 1 ? 0x65654387u : 0u);
+                }
+                check(right, "4:2:2: each pair's two lumas and its chroma");
+            }
+            for (const u32 format : {TF_32, TF_32_32, TF_32_32_32_32}) {
+                const u32 log2 = texel_bytes_log2(format), count = 1u << (log2 - 2), x = 37, y = 20, at = (tiled ? tiled_offset_2d(x, y, pitch, log2) : y * pitch + x) << log2;
+                std::vector<u8> big(256 * 1024);
+                std::vector<float> f(size_t{width} * height * count);
+                const u32 v[4] = {0xffffffffu, 0x80000000u, 0x40000000u, 7u};
+                for (u32 k = 0; k < count; ++k)
+                    for (u32 b = 0; b < 4; ++b) big[swapped(at + 4 * k + b, endian)] = static_cast<u8>(v[k] >> (8 * b));
+                const auto decoded = [&](u32 signs, bool integer, float scale) {
+                    decode_number32(format, big.data(), big.size(), pitch, width, height, endian, tiled, signs, integer, scale, f.data());
+                    return &f[(size_t{y} * width + x) * count];
+                };
+                const float *t = decoded(0, false, 1.0f);
+                bool right = t[0] == 1.0f && (count < 2 || t[1] == 2147483648.0f / 4294967295.0f) && f[0] == 0.0f;
+                t = decoded(0x55, false, 2.0f);
+                right &= t[0] == static_cast<float>(-2.0 / 2147483647.0) && (count < 2 || t[1] == -2.0f) && (count < 4 || t[2] == static_cast<float>(2.0 * 1073741824.0 / 2147483647.0));
+                t = decoded(0x55, true, 1.0f);
+                right &= t[0] == -1.0f && (count < 2 || t[1] == -2147483648.0f) && (count < 4 || t[3] == 7.0f);
+                t = decoded(0xaa, false, 1.0f);
+                right &= t[0] == 1.0f && (count < 4 || t[3] == static_cast<float>(7.0 / 4294967295.0 * 2.0 - 1.0));
+                check(right, "32-bit numbers: unsigned, signed, whole and biased");
+            }
+        }
+}
+
 // What one picture used goes, what later ones use stays (texture_index::begin_picture).
 void used_once() {
     texture_index idx;
@@ -367,6 +411,7 @@ int main() {
     texels_and_the_rest();
     blocks_untiled();
     packed_sixteen();
+    video_and_numbers();
     used_once();
     pictures_and_flipbooks();
     dxt1_three_colours();

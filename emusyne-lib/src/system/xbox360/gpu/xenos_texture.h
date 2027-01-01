@@ -18,6 +18,7 @@ constexpr u32 TF_10_11_11 = 16, TF_11_11_10 = 17, TF_10_11_11_AS_16_16_16_16 = 5
 constexpr u32 TF_8 = 2, TF_1_5_5_5 = 3, TF_5_6_5 = 4, TF_6_5_5 = 5, TF_4_4_4_4 = 15, TF_8_8_8_8 = 6, TF_8_8 = 10, TF_2_10_10_10 = 7, TF_DXT1 = 0x12, TF_DXT2_3 = 0x13, TF_DXT4_5 = 0x14, TF_24_8 = 22, TF_24_8_FLOAT = 23,
               TF_16 = 24, TF_16_16 = 25, TF_16_16_16_16 = 26, TF_16_EXPAND = 27, TF_16_16_EXPAND = 28, TF_16_16_16_16_EXPAND = 29, TF_16_FLOAT = 30, TF_16_16_FLOAT = 31, TF_16_16_16_16_FLOAT = 32, TF_32_FLOAT = 36, TF_32_32_FLOAT = 37, TF_32_32_32_32_FLOAT = 38,
               TF_DXN = 0x31, TF_2_10_10_10_AS_16_16_16_16 = 0x36, TF_DXT3A = 0x3a, TF_DXT5A = 0x3b, TF_CTX1 = 0x3c;
+constexpr u32 TF_CR_Y1_CB_Y0 = 11, TF_Y1_CR_Y0_CB = 12, TF_32 = 33, TF_32_32 = 34, TF_32_32_32_32 = 35;
 
 // The float formats uploaded as their own bits (each 32-bit word after the constant's swap) in the
 // host's format of the same layout: 16:16 and 16:16:16:16 halves, 32:32 and 32:32:32:32 floats.
@@ -36,6 +37,8 @@ constexpr u32 TF_8 = 2, TF_1_5_5_5 = 3, TF_5_6_5 = 4, TF_6_5_5 = 5, TF_4_4_4_4 =
 // constant's dword 0 bits 2-9: unsigned, signed, biased, gamma) and its exponent adjust (dword 3
 // bits 13-18, signed: times 2^n).
 [[nodiscard]] constexpr bool texture_normalised16(u32 format) { return format == TF_16 || format == TF_16_16 || format == TF_16_16_16_16; }
+// 32, 32:32 and 32:32:32:32, normalised or whole numbers: as those, each to the nearest 32-bit float (decode_number32).
+[[nodiscard]] constexpr bool texture_normalised32(u32 format) { return format >= TF_32 && format <= TF_32_32_32_32; }
 // 2:10:10:10 (x in bits 0-9, y 10-19, z 20-29, w 30-31), and the same texels sampled as
 // 16:16:16:16 (format 54: the filtering's precision, not the layout, differs): decoded to 32-bit
 // floats by sign and exponent adjust as the 16-bit normalised formats.
@@ -54,19 +57,22 @@ constexpr u32 TF_8 = 2, TF_1_5_5_5 = 3, TF_5_6_5 = 4, TF_6_5_5 = 5, TF_4_4_4_4 =
 }
 // The formats decoded to floats by their components' signs, the exponent adjust and the number
 // format (dword 3 bit 0: integer, the stored values unscaled).
-[[nodiscard]] constexpr bool texture_normalised(u32 format) { return texture_normalised16(format) || texture_packed_word(format); }
+[[nodiscard]] constexpr bool texture_normalised(u32 format) { return texture_normalised16(format) || texture_normalised32(format) || texture_packed_word(format); }
 // The 16-bit packed formats, each component unsigned normalised from bit 0 up (Xenia's notes on
 // the layouts: 1:5:5:5 is R5 G5 B5 A1, 5:6:5 R5 G6 B5, 6:5:5 R5 G5 B6, 4:4:4:4 R4 G4 B4 A4); the
 // renderer widens them to 8:8:8:8 (the two without alpha reading blue there, as Xenia's swizzles).
+// And 4:2:2 video, a luma each texel and the chroma of two (a 32-bit word, after the swap, holds two: its bytes from bit 0 up Y0, Cb, Y1, Cr,
+// or Cb, Y0, Cr, Y1): red Cr, green Y, blue and alpha Cb, no conversion to RGB made by the chip (Xenia's swizzles).
+[[nodiscard]] constexpr bool texture_422(u32 format) { return format == TF_CR_Y1_CB_Y0 || format == TF_Y1_CR_Y0_CB; }
 [[nodiscard]] constexpr bool texture_packed16(u32 format) {
-    return format == TF_1_5_5_5 || format == TF_5_6_5 || format == TF_6_5_5 || format == TF_4_4_4_4;
+    return format == TF_1_5_5_5 || format == TF_5_6_5 || format == TF_6_5_5 || format == TF_4_4_4_4 || texture_422(format);
 }
 // An uncompressed texel's size, log2 bytes.
 [[nodiscard]] constexpr u32 texel_bytes_log2(u32 format) {
     return format == TF_8                                                                          ? 0
            : format == TF_8_8 || format == TF_16 || format == TF_16_FLOAT || format == TF_16_EXPAND || texture_packed16(format) ? 1
-           : format == TF_16_16_16_16_FLOAT || format == TF_16_16_16_16_EXPAND || format == TF_32_32_FLOAT || format == TF_16_16_16_16 ? 3
-           : format == TF_32_32_32_32_FLOAT                                                        ? 4
+           : format == TF_16_16_16_16_FLOAT || format == TF_16_16_16_16_EXPAND || format == TF_32_32_FLOAT || format == TF_16_16_16_16 || format == TF_32_32 ? 3
+           : format == TF_32_32_32_32_FLOAT || format == TF_32_32_32_32                                                        ? 4
                                                                                                    : 2;
 }
 // What a texture's decode reads from its fetch constant beyond the layout: a normalised
@@ -161,6 +167,9 @@ constexpr u32 TF_8 = 2, TF_1_5_5_5 = 3, TF_5_6_5 = 4, TF_6_5_5 = 5, TF_4_4_4_4 =
 // each component widened to 8 bits by repeating its high bits; 5:6:5 and 6:5:5 read blue as alpha. `pitch` in texels. Those
 // beyond `size` decode as zero words.
 void decode_packed16(u32 format, const u8 *bytes, size_t size, u32 pitch, u32 width, u32 height, u32 endian, bool tiled, u32 *out);
+// A texture of 32-bit numbers (texture_normalised32) decoded to one 32-bit float a component: by its sign (`signs`, two bits a component:
+// 0 unsigned, 1 signed, 2 biased, 3 gamma, read as unsigned) and number format (`integer`: the stored value), times `scale`.
+void decode_number32(u32 format, const u8 *bytes, size_t size, u32 pitch, u32 width, u32 height, u32 endian, bool tiled, u32 signs, bool integer, float scale, float *out);
 // The BC format (BC1 to BC5) a compressed one's blocks are, once untiled and swapped, texel for texel as decode_compressed's: red
 // alone (DXT5A) and red and green (DXN) with 0 for the rest and alpha 1. 0: none (DXT3A, CTX1), or not at the chip's precision (the
 // "as 16:16:16:16" ones, filtered at 16 bits).
@@ -173,6 +182,7 @@ void decode_packed16(u32 format, const u8 *bytes, size_t size, u32 pitch, u32 wi
     return format == TF_8 ? 1 : format == TF_8_8 ? 2 : texture_as16(format) ? 8 : texture_half_single(format) ? 4
            : texture_float_vector(format) ? 1u << texel_bytes_log2(format)
            : texture_normalised16(format) ? 2u << texel_bytes_log2(format)
+           : texture_normalised32(format) ? 1u << texel_bytes_log2(format)
            : texture_packed_word(format)  ? 16
                                           : 4;
 }

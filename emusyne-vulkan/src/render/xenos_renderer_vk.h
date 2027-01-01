@@ -1447,6 +1447,7 @@ private:
         u32 dest{}, pitch{}, info{}, rect_x{}, rect_y{}, rect_w{}, rect_h{};
         u32 picture_x{}, picture_y{}; // where the destination's origin lies in the picture (a strip's, in its surface's)
         u32 extent{}; // the bytes it writes: [dest, dest + extent)
+        bool general{};    // by general_resolves
         bool as_is{}, swapped{}; // its picture's 8:8:8:8 texels are its words as they are (but for the endian swap), or with red and blue exchanged
     };
     struct gpu_memory {
@@ -1532,6 +1533,9 @@ private:
     VkDescriptorSetLayout resolve_set_layout{}, untile_set_layout{};
     VkPipelineLayout resolve_layout{}, untile_layout{};
     VkPipeline resolve_pipeline{}, untile_pipeline{};
+    // A resolve's between any two formats (kind 15): made at the first such, which few games have.
+    VkPipeline resolve_general_pipeline{};
+    VkPipeline general_resolves();
     // Occlusion query blocks written by the GPU (shaders/xenos_zpd.comp, at a batch's end): guest
     // RAM imported as a buffer (VK_EXT_external_memory_host), the running Z pass count kept in a
     // buffer of its own. Only with XBOX360_ZPD_ON_GPU=1 since 2026-12-27: what the CPU stores between the GPU's look at a
@@ -1676,6 +1680,8 @@ private:
         bool traced{}, is_float{};
         bool float32{}; // a wide target's pixels four 32-bit floats, not halves
         bool pair32{};  // a 32:32 float target's: two 32-bit floats a pixel
+        bool general{}; // its pair of formats goes by xenos_resolve_texel.h, with these two:
+        u32 control{}, source_format{}; // RB_COPY_CONTROL, the target's format
         // A depth resolve: `data` the depth aspect (the host's depth format), `stencil` a byte a
         // pixel; made into the guest's words (depth bits 8-31, 20e4 where float_depth) at retirement.
         bool depth{}, float_depth{};

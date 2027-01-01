@@ -11,7 +11,7 @@ layout(set = 0, binding = 1) buffer Out { uint words[]; };
 
 layout(push_constant) uniform Push {
     uint rect_x, rect_y, rect_w, rect_h;
-    uint sample_index; // the host's sample (the guest's numbering taken as the host's)
+    uint sample_index; // the host's sample (the guest's numbering taken as the host's); 4 and 5: samples 0 and 1, or 2 and 3, averaged
     // The host format: 0 8:8:8:8 unsigned normalised, 1 A2B10G10R10 unsigned normalised, 2 four
     // halves, 3 four 32-bit floats, 4 one 32-bit float, 5 two.
     uint format;
@@ -20,7 +20,10 @@ layout(push_constant) uniform Push {
 void main() {
     const uvec2 g = gl_GlobalInvocationID.xy;
     if (g.x >= p.rect_w || g.y >= p.rect_h) return;
-    const vec4 c = texelFetch(source, ivec2(p.rect_x + g.x, p.rect_y + g.y), int(p.sample_index));
+    const ivec2 at = ivec2(p.rect_x + g.x, p.rect_y + g.y);
+    const int first = p.sample_index < 4u ? int(p.sample_index) : int(p.sample_index - 4u) * 2;
+    vec4 c = texelFetch(source, at, first);
+    if (p.sample_index >= 4u) c = (c + texelFetch(source, at, first + 1)) / 2.0;
     const uint i = g.y * p.rect_w + g.x;
     if (p.format == 0u) {
         words[i] = packUnorm4x8(c);

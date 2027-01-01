@@ -1,5 +1,6 @@
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <cstdio>
@@ -14,6 +15,30 @@
 namespace XBOX360::XENOS::UCODE {
 
 namespace {
+// The vertex formats: each component's bits, and its lowest's place in its word.
+struct fetch_layout {
+    u32 format, count;
+    std::array<u8, 4> bits, low;
+    u32 how;
+};
+constexpr u32 HALVES = 1u << 17, FLOATS = 1u << 18, WORDS = 1u << 19, HALF_WORDS = 1u << 20;
+constexpr fetch_layout layouts[] = {
+    {36, 1, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {37, 2, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {57, 3, {32, 32, 32, 32}, {}, FLOATS | WORDS},
+    {38, 4, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {33, 1, {32, 32, 32, 32}, {}, WORDS},          {34, 2, {32, 32, 32, 32}, {}, WORDS},
+    {35, 4, {32, 32, 32, 32}, {}, WORDS},          {6, 4, {8, 8, 8, 8}, {0, 8, 16, 24}, 0},       {7, 4, {10, 10, 10, 2}, {0, 10, 20, 30}, 0},
+    {16, 3, {11, 11, 10, 1}, {0, 11, 22, 0}, 0},   {17, 3, {10, 11, 11, 1}, {0, 10, 21, 0}, 0},   {25, 2, {16, 16, 16, 16}, {0, 16, 0, 16}, HALF_WORDS},
+    {26, 4, {16, 16, 16, 16}, {0, 16, 0, 16}, HALF_WORDS}, {31, 2, {16, 16, 16, 16}, {0, 16, 0, 16}, HALVES | HALF_WORDS},
+    {32, 4, {16, 16, 16, 16}, {0, 16, 0, 16}, HALVES | HALF_WORDS},
+};
+const fetch_layout *layout_of(u32 format) {
+    const auto l = std::find_if(std::begin(layouts), std::end(layouts), [&](const fetch_layout &x) { return x.format == format; });
+    return l == std::end(layouts) ? nullptr : l;
+}
+bool whole_numbers(u32 format) {
+    const fetch_layout *const l = layout_of(format);
+    return l && !(l->how & (HALVES | FLOATS));
+}
+
 
 // Control-flow opcodes (Xenia's ControlFlowOpcode numbering).
 enum : u32 {
@@ -177,8 +202,8 @@ struct parser {
                 last_stride = v.stride;
                 have_full = true;
             }
-            if ((d[1] >> 14) & 1) return refuse("a vertex fetch's signed_rf_mode", at, d[1]);
-            if (static_cast<i32>(v.offset) < 0) return refuse("a vertex fetch's negative offset", at, d[2]);
+            v.no_zero = ((d[1] >> 14) & 1) && v.is_signed && !v.integer && whole_numbers(v.format);
+            v.scaled = v.exp_adjust || v.no_zero ? SCALED : 0;
             for (u8 c : v.dst_swizzle)
                 if (c == 6) return refuse("a vertex fetch's destination selector 6", at, d[1]);
         } else if (opcode == FETCH_TEXTURE || opcode == 17 || opcode == 18 || opcode == 19 || opcode == 25 || opcode == 26 ||
@@ -817,28 +842,24 @@ u64 guards_met(const program &p, std::span<const u32, BOOL_COUNT> bools) {
     return met;
 }
 
+fetch_scale fetch_scale_of(const vertex_fetch &f) {
+    fetch_scale out;
+    const fetch_layout *const l = layout_of(f.format);
+    for (u32 c = 0; l && c < l->count; ++c) {
+        if (f.no_zero) out.add[c] = 0.5f;
+        out.times[c] = static_cast<float>(std::ldexp(f.no_zero ? 1.0 / (std::ldexp(1.0, static_cast<int>(l->bits[c]) - 1) - 0.5) : 1.0, f.exp_adjust));
+    }
+    return out;
+}
+
 namespace {
 // A vertex fetch's table entry: false for a format it has none for. Words 0: its offset; 1: stride (bits 0-7), slot (8-14), the index
 // rounded (15), signed (16), half floats (17), floats (18), a word a component (19), half a word (20), not normalised (21); 2 and 3:
 // how far each component's bits are shifted left and then right, five bits each, and in 2 from bit 20 on where each of the register's
 // comes from (0-3 a component, 4 zero, 5 one, 7 kept); 4-7: what each is divided by.
 bool table_entry(const vertex_fetch &f, std::array<u32, 8> &out) {
-    struct layout {
-        u32 format, count;
-        std::array<u8, 4> bits, low;
-        u32 how;
-    };
-    constexpr u32 HALVES = 1u << 17, FLOATS = 1u << 18, WORDS = 1u << 19, HALF_WORDS = 1u << 20;
-    static constexpr layout layouts[] = {
-        {36, 1, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {37, 2, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {57, 3, {32, 32, 32, 32}, {}, FLOATS | WORDS},
-        {38, 4, {32, 32, 32, 32}, {}, FLOATS | WORDS}, {33, 1, {32, 32, 32, 32}, {}, WORDS},          {34, 2, {32, 32, 32, 32}, {}, WORDS},
-        {35, 4, {32, 32, 32, 32}, {}, WORDS},          {6, 4, {8, 8, 8, 8}, {0, 8, 16, 24}, 0},       {7, 4, {10, 10, 10, 2}, {0, 10, 20, 30}, 0},
-        {16, 3, {11, 11, 10, 1}, {0, 11, 22, 0}, 0},   {17, 3, {10, 11, 11, 1}, {0, 10, 21, 0}, 0},   {25, 2, {16, 16, 16, 16}, {0, 16, 0, 16}, HALF_WORDS},
-        {26, 4, {16, 16, 16, 16}, {0, 16, 0, 16}, HALF_WORDS}, {31, 2, {16, 16, 16, 16}, {0, 16, 0, 16}, HALVES | HALF_WORDS},
-        {32, 4, {16, 16, 16, 16}, {0, 16, 0, 16}, HALVES | HALF_WORDS},
-    };
-    const auto l = std::find_if(std::begin(layouts), std::end(layouts), [&](const layout &x) { return x.format == f.format; });
-    if (l == std::end(layouts) || f.exp_adjust || f.stride > 0xff || f.slot > 0x7f) return false;
+    const fetch_layout *const l = layout_of(f.format);
+    if (!l || f.scaled || f.stride > 0xff || f.slot > 0x7f) return false;
     out = {f.offset, f.stride | f.slot << 8 | u32{f.index_rounded} << 15 | u32{f.is_signed} << 16 | l->how | u32{f.integer} << 21, 0, 0, 0, 0, 0, 0};
     for (u32 c = 0; c < 4; ++c) {
         const u32 bits = l->bits[c], from = f.dst_swizzle[c];
