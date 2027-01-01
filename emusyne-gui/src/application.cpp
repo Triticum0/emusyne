@@ -3423,7 +3423,7 @@ void imgui_emusyne_app::show_host_display()
         return;
     }
     host_display_source = imported.image;
-    host_display_source_sequence = shown.sequence;
+    host_display_source_sequence = shown.sequence, host_display_source_due = shown.due;
     host_display_ds = copy.descriptor;
 }
 
@@ -3539,7 +3539,7 @@ void imgui_emusyne_app::retake_host_display()
     if (held >= 0) release_host_display_slot(u32(held));
     held = int(shown.slot);
     host_display_source = imported.image;
-    host_display_source_sequence = shown.sequence;
+    host_display_source_sequence = shown.sequence, host_display_source_due = shown.due;
     if (g_graph_wants_presents) note_new_frame(ImGui::GetTime());
 #endif
 }
@@ -5889,8 +5889,39 @@ void imgui_emusyne_app::run_el1_step()
     el1_step_state.store(2, std::memory_order_release);
 }
 
+// A picture first presented, those before it that never were, and how many refreshes after its own it came. A stretch with none for a
+// quarter of a second (a pause, loading) is no part of the rates.
+void imgui_emusyne_app::note_picture_shown(u64 unshown, u64 refreshes_late)
+{
+    const u64 now = SDL_GetTicksNS();
+    for (picture_counts *c : {&pictures_lately, &pictures_in_all}) {
+        if (!c->began_ns) c->began_ns = now; // (the first starts the clock, and is not counted)
+        else {
+            if (now - c->ended_ns > 250'000'000) c->began_ns += now - c->ended_ns;
+            ++c->shown, c->unshown += unshown;
+            c->late += refreshes_late == 1, c->later += refreshes_late > 1;
+        }
+        c->ended_ns = now;
+    }
+    if (now - pictures_lately.began_ns >= 10'000'000'000ull) say_pictures("10 s", pictures_lately);
+}
+
+void imgui_emusyne_app::say_pictures(const char *when, picture_counts &c)
+{
+    const double s = static_cast<double>(c.ended_ns - c.began_ns) / 1e9;
+    const u64 made = c.shown + c.unshown;
+    if (made && s > 0.5)
+        std::fprintf(stderr, "[pictures] %s: the game made %llu (%.1f a second), shown %llu (%.1f a second, %.1f%%), never shown %llu; shown late %llu (%.1f%%): by one refresh %llu, by more %llu\n",
+                     when, (unsigned long long)made, double(made) / s, (unsigned long long)c.shown, double(c.shown) / s, 100.0 * double(c.shown) / double(made),
+                     (unsigned long long)c.unshown, (unsigned long long)(c.late + c.later), c.shown ? 100.0 * double(c.late + c.later) / double(c.shown) : 0.0,
+                     (unsigned long long)c.late, (unsigned long long)c.later);
+    c = {};
+}
+
 void imgui_emusyne_app::gui_mt_stop()
 {
+    say_pictures("since the game began", pictures_in_all);
+    pictures_lately = {};
     g_timed_mouse.store(false, std::memory_order_relaxed);
     release_host_display();
     stop_host_vsync();
@@ -22794,6 +22825,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
     ImU32 paced_ui = 0, paced_overlay = 0;
     u32 paced_held = 0;
     u64 refreshes_held = 0;
+    u64 paced_hold_ns = 0; // how long before its refresh a picture's time has to be (the latch's theta)
 #if defined(__linux__) && !defined(__ANDROID__)
     std::atexit(leave_at_once_unless_in_order); // registered last of the start's: the first to run at an exit
 #endif
@@ -22881,6 +22913,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
             // before it are taken, with no hold.
             const u64 theta = g_vsync_virtual.load(std::memory_order_relaxed) ? latch_lead + 500'000
                                                                               : app.xbox_held_theta(latch_lead, refresh_ns);
+            paced_hold_ns = theta;
             app.host_display_due_by = refresh_ns > theta ? refresh_ns - theta : 0;
             due_boundary = app.host_display_due_by;
             g_latch = before_refresh(paced_refresh, latch_lead);
@@ -23306,6 +23339,16 @@ static int vulkan_main(imgui_emusyne_app &app) {
             ++app.xbox_window_presents;
             if (app.xbox_picture_presented && picture > app.xbox_picture_presented + 1)
                 app.xbox_pictures_unshown += picture - app.xbox_picture_presented - 1;
+            if (picture != app.xbox_picture_presented && app.real_time() && app.host_display_source_due) {
+                // Its own refresh: the first at which its time was far enough back (paced_hold_ns), whether it was finished by then
+                // or not. Shown as they come (no refresh to pace to), one is late a field after its time.
+                const auto as_ns = [](std::chrono::steady_clock::time_point t) { return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count()); };
+                const u64 at = as_ns(paced_refresh ? before_refresh(paced_refresh, 0) : std::chrono::steady_clock::now());
+                const u64 apart = paced_refresh && refresh_period_ns() ? refresh_period_ns() : app.xbox_frame_period_ns();
+                const u64 own = app.host_display_source_due + (paced_refresh ? paced_hold_ns : 0);
+                app.note_picture_shown(app.xbox_picture_presented && picture > app.xbox_picture_presented ? picture - app.xbox_picture_presented - 1 : 0,
+                                       apart && at > own ? (at - own) / apart : 0);
+            }
             app.xbox_picture_presented = picture;
         }
         // The graph reads the display's reports itself (each is reported once): the log's T lines wait while it shows.

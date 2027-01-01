@@ -582,7 +582,7 @@ struct imgui_emusyne_app {
         u64 sequence{};  // the display frame it holds (0: none yet)
     } host_display_copy;
     void *host_display_source{};  // VkImage: the slot to copy from this frame, when a new frame came
-    u64 host_display_source_sequence{};
+    u64 host_display_source_sequence{}, host_display_source_due{};
     std::array<int, 3> host_display_held{-1, -1, -1};
     u64 host_display_frames{};
     void *host_display_ds{};  // the image to show this frame
@@ -624,6 +624,12 @@ struct imgui_emusyne_app {
     u32 xbox_scale_pending{}, xbox_scale_held{};  // the scale the window asks for, and for how many frames
     XBOX::auto_scale xbox_auto_scale;  // Render scale Auto's state
     u64 xbox_window_presents{}, xbox_pictures_unshown{}, xbox_picture_presented{};
+    // What became of an Xbox's pictures (note_picture_shown): each is counted once, as it is first presented or passed over.
+    struct picture_counts {
+        u64 shown{}, unshown{}, late{}, later{}, began_ns{}, ended_ns{}; // late: a refresh after its own; later: two or more
+    } pictures_lately, pictures_in_all;
+    void note_picture_shown(u64 unshown, u64 refreshes_late);
+    void say_pictures(const char *when, picture_counts &counts);
     void follow_pc_timing();
     u32 pc_timing_generation{~0u}; // the PC's timing_generation the mouse feed follows
     u32 xbox_timing_generation{~0u}; // the machine's timing_generation the display follows

@@ -1177,7 +1177,7 @@ bool xenos_host_renderer::acquire_display(host_shown_display &shown, u64 due_by)
     ++d.held;
     shown = {static_cast<u32>(chosen), d.sequence, d.image.generation, d.image.texture, d.image.memory_fd, d.image.memory_size,
              d.image.memory_type, d.image.device_uuid, d.image.width, d.image.height, host_shown_display::sixths_one};
-    shown.flips = d.flips;
+    shown.flips = d.flips, shown.due = d.due;
     return true;
 }
 
