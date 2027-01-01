@@ -710,6 +710,12 @@ struct io_hist_timer {
         static std::mutex m;
         const std::lock_guard held(m);
         io_hist()[key] += t1 - t0;
+        // Each that held it for over half a millisecond, as it comes (the first 64).
+        static u32 said = 0;
+        if (t1 - t0 > emu_rdtsc_hz() / 2000 && said++ < 64)
+            std::fprintf(stderr, "[xbox360 io] a %s at %llx held the machine's lock for %.2f ms (thread %d, at %.3f s of the counter)\n", key & 1 ? "write" : "read",
+                         static_cast<unsigned long long>(key & ~1ull & ~(1ull << 61)), 1e3 * static_cast<double>(t1 - t0) / static_cast<double>(emu_rdtsc_hz()),
+                         core::tls_cpu ? static_cast<int>(core::tls_cpu->regs.pir) : -1, static_cast<double>(t1) / static_cast<double>(emu_rdtsc_hz()));
     }
 };
 
