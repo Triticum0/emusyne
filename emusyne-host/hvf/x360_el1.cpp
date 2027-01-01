@@ -601,6 +601,74 @@ void clock_priority() {
 #endif
 }
 
+#if defined(__APPLE__) || defined(EMUSYNE_HAS_KVM)
+// XBOX360_VBLANK_LOG: each guest worker's time on the host's cores, as the system counts it, every 0.25 ms from a thread outside
+// the VM: whether a thread that came late was busy or off its core.
+struct run_log {
+    static constexpr unsigned GUESTS = 6, KEPT = 4096;
+    struct sample {
+        std::atomic<uint64_t> at{}, ran{};
+    };
+    std::array<std::array<sample, KEPT>, GUESTS> rows{};
+    std::atomic<uint64_t> count{};
+    std::atomic<bool> stop{};
+    std::thread thread;
+} run_samples;
+
+void start_run_log() {
+    if (!test_env("XBOX360_VBLANK_LOG") || run_samples.thread.joinable()) return;
+    run_samples.stop.store(false);
+    run_samples.thread = std::thread([] {
+#if defined(__APPLE__)
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+        while (!run_samples.stop.load(std::memory_order_acquire)) {
+            const uint64_t n = run_samples.count.load(std::memory_order_relaxed);
+            for (unsigned k = 1; k < run_log::GUESTS; ++k) {
+                const pthread_t of = workers.threads[k - 1].native_handle();
+                uint64_t ran = 0;
+#if defined(__APPLE__)
+                thread_extended_info_data_t info{};
+                mach_msg_type_number_t words = THREAD_EXTENDED_INFO_COUNT;
+                if (thread_info(pthread_mach_thread_np(of), THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&info), &words) == KERN_SUCCESS)
+                    ran = info.pth_user_time + info.pth_system_time;
+#else
+                clockid_t id{};
+                timespec t{};
+                if (!pthread_getcpuclockid(of, &id) && !clock_gettime(id, &t)) ran = static_cast<uint64_t>(t.tv_sec) * 1'000'000'000ull + static_cast<uint64_t>(t.tv_nsec);
+#endif
+                run_log::sample &row = run_samples.rows[k][n % run_log::KEPT];
+                row.ran.store(ran, std::memory_order_relaxed);
+                row.at.store(host_thread_counter(), std::memory_order_release);
+            }
+            run_samples.count.store(n + 1, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
+    });
+}
+
+void stop_run_log() {
+    run_samples.stop.store(true, std::memory_order_release);
+    if (run_samples.thread.joinable()) run_samples.thread.join();
+}
+
+bool worker_ran(unsigned worker, u64 from, u64 to, double &ran_ms, double &seen_ms) {
+    const uint64_t n = run_samples.count.load(std::memory_order_acquire), hz = guest_counter_frequency();
+    if (!worker || worker >= run_log::GUESTS || n < 2 || !hz) return false;
+    const auto row = [&](uint64_t i) -> const run_log::sample & { return run_samples.rows[worker][i % run_log::KEPT]; };
+    // The last sample before the stretch, and the first one after it or the newest.
+    const uint64_t oldest = n > run_log::KEPT - 1 ? n - (run_log::KEPT - 1) : 0;
+    uint64_t last = n - 1, first;
+    while (last > oldest && row(last - 1).at.load(std::memory_order_acquire) >= to) --last;
+    for (first = last; first > oldest && row(first).at.load(std::memory_order_acquire) > from;) --first;
+    const uint64_t a = row(first).at.load(), b = row(last).at.load();
+    if (b <= a) return false;
+    ran_ms = static_cast<double>(row(last).ran.load() - row(first).ran.load()) / 1e6;
+    seen_ms = static_cast<double>(b - a) * 1000.0 / static_cast<double>(hz);
+    return true;
+}
+#endif
+
 void prepare_workers() {
     // For the threads free running (real time, the default), the fixed clock's threaded mode, and
     // the JIT's async compiles (the workers take its queue): unless XBOX360_THREADED=0 with no
@@ -735,6 +803,9 @@ void prepare_workers() {
     g_host_debug.set_watch_handler = &set_watch_handler;
     g_host_debug.set_watch_vcpus = &set_watch_vcpus;
     g_host_debug.current_vcpu = &current_vcpu;
+#if defined(__APPLE__) || defined(EMUSYNE_HAS_KVM)
+    start_run_log();
+#endif
     std::fprintf(stderr, "[el1-x360] %u vCPUs: the 360's threads may run on vCPUs of their own\n", WORKERS + 1);
 }
 } // namespace
@@ -753,6 +824,9 @@ void leave_x360_workers() {
 
 void stop_x360_workers() {
     if (!g_cpu_workers.start) return;
+#if defined(__APPLE__) || defined(EMUSYNE_HAS_KVM)
+    stop_run_log();
+#endif
     workers.abandon.store(true, std::memory_order_release);
     for (auto &t : workers.threads)
         if (t.joinable()) t.join();
@@ -1187,6 +1261,9 @@ bool install_x360_memory(jsm_system &machine) {
         set_timer_handler(&x360_timer, nullptr);
         set_kick_handler(&x360_kick, nullptr);
         start_pc_sampler();
+#if defined(__APPLE__) || defined(EMUSYNE_HAS_KVM)
+        if (test_env("XBOX360_VBLANK_LOG")) timer.ran = &worker_ran;
+#endif
         xbox360_set_host_timer(&machine, timer);
     }
     // EL1_X360_PC_WATCH=ms (a test switch): from a host thread, each PowerPC thread's pc and the machine's cycles every

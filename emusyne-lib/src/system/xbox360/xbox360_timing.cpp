@@ -65,10 +65,19 @@ void core::own_events(PPC::core &c) {
     // (A display register's write asks for a look too, with nothing to send.)
     if (const u64 at_blank = xenos_gpu.vblank_at; log && xenos_gpu.vblanks != sent && now > at_blank + CLOCK_PERIOD) {
         const auto ms = [&](u64 at) { return (static_cast<double>(at) - static_cast<double>(at_blank)) / 3.2e6; };
+        // (Waited for: the count is taken every 0.25 ms, and this stretch ends now.)
+        double ran = 0, seen = 0;
+        char on_core[96] = "its time on a core is not known";
+        if (log && host_clock.ran) {
+            for (const u64 until = host_clock.counter() + host_clock.counter_hz / 2000; host_clock.counter() < until;) {}
+            if (host_clock.ran(worker_of(c.regs.pir), rt_counter_at(looked), rt_counter_at(now), ran, seen))
+                std::snprintf(on_core, sizeof on_core, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
+        }
         std::fprintf(stderr, "[late blank] frame %llu: %.2f ms late by its thread %u; its look before at %+.2f ms; guest pc %llx lr %llx, EE %d, HV %d; its last call %u from %+.2f to %+.2f; "
-                             "its last wait for the GPU ended at %+.2f\n", static_cast<unsigned long long>(frames), ms(now), static_cast<u32>(c.regs.pir), ms(looked),
+                             "its last wait for the GPU ended at %+.2f; %s; the host's counter %llu to %llu\n", static_cast<unsigned long long>(frames), ms(now), static_cast<u32>(c.regs.pir), ms(looked),
                      static_cast<unsigned long long>(c.regs.pc), static_cast<unsigned long long>(c.regs.lr), c.regs.msr & PPC::MSR_EE ? 1 : 0, c.regs.msr & PPC::MSR_HV ? 1 : 0,
-                     own_call[c.regs.pir & 7].what, ms(own_call[c.regs.pir & 7].from), ms(own_call[c.regs.pir & 7].to), ms(own_gpu_wait[c.regs.pir & 7]));
+                     own_call[c.regs.pir & 7].what, ms(own_call[c.regs.pir & 7].from), ms(own_call[c.regs.pir & 7].to), ms(own_gpu_wait[c.regs.pir & 7]), on_core, static_cast<unsigned long long>(rt_counter_at(looked)),
+                     static_cast<unsigned long long>(rt_counter_at(now)));
     }
 }
 
