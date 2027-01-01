@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+#include "helpers/int.h"
 #include "keybinding.h"
 
 struct key_combination {
@@ -15,7 +16,10 @@ struct key_combination {
     key_combination(const Binding &b) { if (!b.is_none()) parts.push_back(b); }
 
     [[nodiscard]] bool is_none() const { return parts.empty(); }
-    [[nodiscard]] bool is_held() const; // all of them
+    // All of them. Of inputs that name no device, `pad`'s.
+    [[nodiscard]] bool is_held(int pad = 0) const;
+    // The controller of `pads` (a bit each) that it is read from: the one that holds most of it, as its inputs are one player's.
+    [[nodiscard]] int pad_from(u32 pads) const;
     [[nodiscard]] bool has(BindingSource source) const;
     // Its key that is no modifier, or ImGuiKey_None; whether it is that key alone.
     [[nodiscard]] ImGuiKey key() const;
@@ -23,7 +27,7 @@ struct key_combination {
     // Whether it has every input of `other`, and more.
     [[nodiscard]] bool contains(const key_combination &other) const;
     // Whether an input it still wants could complete it: a modifier never does, it is held first.
-    [[nodiscard]] bool can_be_completed() const;
+    [[nodiscard]] bool can_be_completed(int pad = 0) const;
 
     [[nodiscard]] std::string display_name() const; // "Ctrl + Q"
     // One input's text is the one every earlier version wrote; several's are joined: "key:Ctrl + key:Q".

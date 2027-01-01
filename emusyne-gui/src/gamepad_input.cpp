@@ -398,10 +398,21 @@ enum : u32 { deck_l4 = 1u << 0, deck_r4 = 1u << 1, deck_r5 = 1u << 2, deck_l5 = 
 static u32 deck_rear_buttons() { return 0; }
 #endif
 
-bool rear_buttons_held() {
+// Whether a Steam Deck's own controls are one of `pads`, or no controller here stands for them.
+static bool deck_controls_among(u32 pads) {
+    bool there = false;
     for (i32 p = 0; p < count(); ++p)
-        if (button_idx(p, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) && button_idx(p, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1)) return true;
-    return (deck_rear_buttons() & (deck_l4 | deck_r4)) == (deck_l4 | deck_r4);
+        if (deck_controls_idx(p)) {
+            if (p < 32 && (pads >> p & 1)) return true;
+            there = true;
+        }
+    return !there;
+}
+
+bool rear_buttons_held(u32 pads) {
+    for (i32 p = 0; p < count(); ++p)
+        if (p < 32 && (pads >> p & 1) && button_idx(p, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) && button_idx(p, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1)) return true;
+    return (deck_rear_buttons() & (deck_l4 | deck_r4)) == (deck_l4 | deck_r4) && deck_controls_among(pads);
 }
 
 bool mark_button_held() {
@@ -410,10 +421,10 @@ bool mark_button_held() {
     return deck_rear_buttons() & deck_r5;
 }
 
-bool stats_button_held() {
+bool stats_button_held(u32 pads) {
     for (i32 p = 0; p < count(); ++p)
-        if (button_idx(p, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2)) return true;
-    return deck_rear_buttons() & deck_l5;
+        if (p < 32 && (pads >> p & 1) && button_idx(p, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2)) return true;
+    return deck_rear_buttons() & deck_l5 && deck_controls_among(pads);
 }
 
 f32 axis_idx(i32 pad, i32 a) {

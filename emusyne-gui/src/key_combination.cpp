@@ -1,5 +1,6 @@
 #include "key_combination.h"
 #include <algorithm>
+#include <bit>
 #include <string_view>
 #include <SDL3/SDL.h>
 
@@ -71,8 +72,21 @@ bool same_control(const Binding &a, const Binding &b) {
 
 bool is_modifier(const Binding &b) { return modifier_of(b) != nullptr; }
 
-bool key_combination::is_held() const {
-    return !parts.empty() && std::ranges::all_of(parts, [](const Binding &b) { return b.is_held(); });
+bool key_combination::is_held(int pad) const {
+    return !parts.empty() && std::ranges::all_of(parts, [&](const Binding &b) { return b.is_held(pad); });
+}
+
+int key_combination::pad_from(u32 pads) const {
+    int best = pads ? std::countr_zero(pads) : 0, most = 0;
+    for (u32 left = pads; left; left &= left - 1) {
+        const int pad = std::countr_zero(left);
+        int holds = 0;
+        for (const Binding &b : parts)
+            if (!b.named() && (b.source == BindingSource::GamepadButton || b.source == BindingSource::GamepadAxis))
+                holds += b.is_held(pad) + b.was_pressed(pad);
+        if (holds > most) most = holds, best = pad;
+    }
+    return best;
 }
 
 bool key_combination::has(BindingSource source) const {
@@ -92,8 +106,8 @@ bool key_combination::contains(const key_combination &other) const {
     });
 }
 
-bool key_combination::can_be_completed() const {
-    return std::ranges::any_of(parts, [](const Binding &b) { return !is_modifier(b) && !b.is_held(); });
+bool key_combination::can_be_completed(int pad) const {
+    return std::ranges::any_of(parts, [&](const Binding &b) { return !is_modifier(b) && !b.is_held(pad); });
 }
 
 std::string key_combination::display_name() const {
