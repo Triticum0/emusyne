@@ -95,7 +95,7 @@ void engine::enqueue(core &c, block *b, u64 store_key, jit::region::found around
                 if (page == static_cast<u32>(b->ea) >> 12 && !elsewhere) continue;
                 // (Built from another page there before: no change told of it. Those go now.)
                 if (const u32 was = mapping_of(page); was && was != holds) ++stats.mappings_missed, mapping_gone(page, 1);
-                run_into_count += !run_into[page].exchange(holds, std::memory_order_seq_cst);
+                if (!run_into[page].exchange(holds, std::memory_order_seq_cst)) ++run_into_count, mark_run_into(page);
                 if (std::find(job.mappings.begin(), job.mappings.end(), std::pair{page, holds}) == job.mappings.end()) job.mappings.push_back({page, holds});
             }
         // Read again now that a change is told of: one since the trace was built is seen here (the machine writes the TLB, then
@@ -240,7 +240,9 @@ void engine::adopt() {
         auto found = blocks.find(d.store_key);
         bool pages_changed = false;
         for (const auto &[page, generation] : d.pages) pages_changed |= page_generation[page] != generation;
-        for (const auto &[page, holds] : d.mappings) pages_changed |= mapping_of(page) != holds;
+        bool mapping_went = false;
+        for (const auto &[page, holds] : d.mappings) mapping_went |= mapping_of(page) != holds;
+        const bool code_changed = std::exchange(pages_changed, pages_changed || mapping_went);
         // Built for the other layout (free running started or stopped since it was queued): dropped.
         const bool other_layout = d.nb && d.nb->free_layout != free_layouts();
         if (found == blocks.end() || found->second->serial != d.serial || (found->second->native && !found->second->native->first) || pages_changed || other_layout) {
@@ -250,6 +252,8 @@ void engine::adopt() {
                              found != blocks.end() && found->second->serial != d.serial ? "rebuilt" : "same",
                              found != blocks.end() && found->second->native != nullptr, pages_changed, other_layout);
             ++stats.native_stale;
+            // (Its block still there, without a trace, and its code as it was: it gets hot once more.)
+            if (mapping_went && !code_changed && found != blocks.end() && found->second->serial == d.serial && !other_layout && !(found->second->native && !found->second->native->first)) ask_again(*found->second);
             continue;
         }
         if (job_watched(d.store_key >> 32))
@@ -287,7 +291,6 @@ void engine::adopt() {
             jit::set_cells(*way, x->cells.get());
             if (x->native) {
                 for (const auto &[from, offset] : x->linked) jit::link(*from, offset, *way);
-                x->linked = {};
                 jit::lead_on(*x->native, *way, true);
                 x->led = std::move(x->native);
             }

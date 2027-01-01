@@ -15,7 +15,6 @@ void engine::note_compiled(block *b, std::unique_ptr<jit::native_block> nb, u32 
         stats.native_instructions_compiled += nb->n;
         if (b->native && b->native->first) {
             for (const auto &[from, offset] : b->linked) jit::link(*from, offset, *nb);
-            b->linked = {};
             jit::lead_on(*b->native, *nb, true); // (the hot exit puts the trace into the aperture)
             b->led = std::move(b->native);
         }

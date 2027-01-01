@@ -303,6 +303,12 @@ bool core::device_timeline_step(u64 &until) {
     if (!ok) return false;
     if (blank_trail) blank_trail_now.tail_from = host_clock.counter();
     late_interrupts();
+    // XBOX360_DROP_TRACES_MS=n (a test's): every n ms all the traces that run on into other pages go, as where every mapping does,
+    // whatever the guest's threads are at.
+    if (static const u64 every = test_env("XBOX360_DROP_TRACES_MS") ? std::strtoull(test_env("XBOX360_DROP_TRACES_MS"), nullptr, 10) * CLOCK_PERIOD : 0; every) {
+        static u64 next = 0;
+        if (machine_cycles >= next) next = machine_cycles + every, ci.mappings_gone();
+    }
     if (blank_trail) blank_trail_now.tail_parts[0] = host_clock.counter();
     wait_round();
     if (blank_trail) blank_trail_now.tail_parts[1] = host_clock.counter();
