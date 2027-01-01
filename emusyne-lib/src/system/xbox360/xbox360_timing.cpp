@@ -95,8 +95,9 @@ void core::note_blank_taken(u64 at) {
     if (!log || now <= at + CLOCK_PERIOD || !c) return;
     char on_core[96];
     on_host_core(on_core, sizeof on_core, static_cast<u32>(c->regs.pir), at, now);
-    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; %s\n", static_cast<unsigned long long>(frames),
-                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c->regs.pir), on_core);
+    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; %s; the host's counter %llu to %llu\n", static_cast<unsigned long long>(frames),
+                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c->regs.pir), on_core, static_cast<unsigned long long>(rt_counter_at(at)),
+                 static_cast<unsigned long long>(rt_counter_at(now)));
 }
 
 // The calling thread's own vCPU timer, for its decrementer (free running at EL1): its handler
