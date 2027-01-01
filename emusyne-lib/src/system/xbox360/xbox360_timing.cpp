@@ -51,7 +51,25 @@ void core::own_events(PPC::core &c) {
     if (dec_local) c.check_live_dec();
     if (!takes_blanks(c.regs.pir)) return;
     const u64 due = xenos_gpu.display_due.load(std::memory_order_relaxed);
-    if (due <= timeline_bound() && rt_machine_at(host_clock.counter()) >= due) (void)clock_display(true);
+    const u64 now = rt_machine_at(host_clock.counter());
+    if (due > timeline_bound() || now < due) {
+        own_looked[c.regs.pir & 7] = now;
+        return;
+    }
+    // XBOX360_VBLANK_LOG=1: one over 1 ms late, and where its thread was: its last look at the time, the guest's place, whether the
+    // guest holds interrupts off, and the last call of the emulator's own it made (native_call) with the time that took.
+    static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
+    const u64 sent = xenos_gpu.vblanks, looked = own_looked[c.regs.pir & 7];
+    own_looked[c.regs.pir & 7] = now;
+    (void)clock_display(true);
+    // (A display register's write asks for a look too, with nothing to send.)
+    if (const u64 at_blank = xenos_gpu.vblank_at; log && xenos_gpu.vblanks != sent && now > at_blank + CLOCK_PERIOD) {
+        const auto ms = [&](u64 at) { return (static_cast<double>(at) - static_cast<double>(at_blank)) / 3.2e6; };
+        std::fprintf(stderr, "[late blank] frame %llu: %.2f ms late by its thread %u; its look before at %+.2f ms; guest pc %llx lr %llx, EE %d, HV %d; its last call %u from %+.2f to %+.2f; "
+                             "its last wait for the GPU ended at %+.2f\n", static_cast<unsigned long long>(frames), ms(now), static_cast<u32>(c.regs.pir), ms(looked),
+                     static_cast<unsigned long long>(c.regs.pc), static_cast<unsigned long long>(c.regs.lr), c.regs.msr & PPC::MSR_EE ? 1 : 0, c.regs.msr & PPC::MSR_HV ? 1 : 0,
+                     own_call[c.regs.pir & 7].what, ms(own_call[c.regs.pir & 7].from), ms(own_call[c.regs.pir & 7].to), ms(own_gpu_wait[c.regs.pir & 7]));
+    }
 }
 
 // The calling thread's own vCPU timer, for its decrementer (free running at EL1): its handler

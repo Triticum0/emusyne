@@ -343,6 +343,9 @@ struct core final : jsm_system {
     [[nodiscard]] u64 timeline_bound() const; // the machine time the display's events may be sent up to now
     u64 own_due(u32 t); // the host counter at a thread's next own event: its decrementer's, and the display's where it takes that
     void own_events(PPC::core &c);
+    struct own_span { u32 what; u64 from, to; };
+    std::array<u64, 8> own_looked{}, own_gpu_wait{}; // (XBOX360_VBLANK_LOG: machine times, each thread's own)
+    std::array<own_span, 8> own_call{};
     void arm_dec(PPC::core &c, bool fired = false);
     // The decrementer deadline (time base) each thread's timer is armed for: arming writes the
     // virtual timer's registers, which the hypervisor traps, so only when it changes (~0: none).

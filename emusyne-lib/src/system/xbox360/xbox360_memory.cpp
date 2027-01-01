@@ -305,8 +305,10 @@ void core::settle_kept_now(u32 physical, u32 bytes) {
         core &m;
         u64 from;
         ~pause_note() {
-            if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS && m.host_clock.counter_hz)
+            if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS && m.host_clock.counter_hz) {
                 m.pause_from[c->regs.pir] = 0, m.pauses[c->regs.pir].note(m.mc_per_tick.floor(m.host_clock.counter() - from), m.frames);
+                m.own_gpu_wait[c->regs.pir & 7] = m.rt_machine_at(m.host_clock.counter());
+            }
         }
     } pause{*this, host_clock.counter()};
     if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS) pause_from[c->regs.pir] = pause.from;
