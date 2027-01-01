@@ -83,7 +83,7 @@ void core::on_host_core(char *text, size_t size, u32 t, u64 from, u64 to) {
     for (const u64 until = host_clock.counter() + host_clock.counter_hz / 2000; host_clock.counter() < until;) {}
     if (host_clock.ran(worker_of(t), rt_counter_at(from), rt_counter_at(to), ran, seen, waited)) {
         const int n = std::snprintf(text, size, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
-        if (waited >= 0 && n > 0 && static_cast<size_t>(n) < size) std::snprintf(text + n, size - static_cast<size_t>(n), ", and wanted one for %.2f without having it", waited);
+        if (waited >= 0 && n > 0 && static_cast<size_t>(n) < size) std::snprintf(text + n, size - static_cast<size_t>(n), ", and wanted one for %.2f ms without having it", waited);
     }
 }
 
