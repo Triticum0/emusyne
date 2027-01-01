@@ -293,6 +293,15 @@ struct machine {
         return swap(w, endian);
     }
 
+    // One whose numbers are scaled after their conversion (fetch_scale_of).
+    bool scaled_fetch(U::vertex_fetch f, float index, vec &out) const {
+        const U::fetch_scale by = U::fetch_scale_of(f);
+        f.scaled = 0, f.integer |= f.no_zero;
+        if (!vertex_fetch(f, index, out)) return false;
+        for (u32 c = 0; c < 4; ++c) out[c] = (out[c] + by.add[c]) * by.times[c];
+        return true;
+    }
+
     bool vertex_fetch(const U::vertex_fetch &f, float index, vec &out) const {
         const u32 d0 = r.file[0x4800 + 2 * f.slot], d1 = r.file[0x4800 + 2 * f.slot + 1];
         if ((d0 & 3) != 3) return fail(why, why_size, "a memory export shader's vertex fetch constant not of the vertex type", d0);
@@ -302,7 +311,7 @@ struct machine {
         const u32 flags = (f.is_signed ? 2u : 0u) | (f.integer ? 4u : 0u);
         const auto w = [&](u32 k) { return vertex_word(d0, words, at + k, endian); };
         const u32 w0 = w(0);
-        switch (f.format) {
+        switch (f.format | f.scaled) {
             case 36: out = {as_float(w0), 0.0f, 0.0f, 1.0f}; return true;
             case 37: out = {as_float(w0), as_float(w(1)), 0.0f, 1.0f}; return true;
             case 57: out = {as_float(w0), as_float(w(1)), as_float(w(2)), 1.0f}; return true;
@@ -326,7 +335,7 @@ struct machine {
             case 34: out = {int32(w0, flags), int32(w(1), flags), 0.0f, 1.0f}; return true;
             case 35: out = {int32(w0, flags), int32(w(1), flags), int32(w(2), flags), int32(w(3), flags)}; return true;
             case 6: out = {packed(w0 & 0xff, 8, flags), packed((w0 >> 8) & 0xff, 8, flags), packed((w0 >> 16) & 0xff, 8, flags), packed(w0 >> 24, 8, flags)}; return true;
-            default: return fail(why, why_size, "a memory export shader's vertex fetch format", f.format);
+            default: return f.scaled ? scaled_fetch(f, index, out) : fail(why, why_size, "a memory export shader's vertex fetch format", f.format);
         }
     }
 

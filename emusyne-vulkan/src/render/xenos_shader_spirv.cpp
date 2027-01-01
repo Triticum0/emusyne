@@ -23,7 +23,7 @@ enum : u32 {
     OpName = 5, OpMemberName = 6, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpConstant = 43,
     OpConstantComposite = 44, OpConstantNull = 46, OpFunction = 54, OpFunctionParameter = 55, OpFunctionEnd = 56,
     OpFunctionCall = 57, OpLoad = 61, OpStore = 62, OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81,
-    OpFNegate = 127, OpLogicalAnd = 167, OpSelect = 169, OpFOrdEqual = 180, OpPhi = 245, OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253
+    OpFNegate = 127, OpFAdd = 129, OpFMul = 133, OpLogicalAnd = 167, OpSelect = 169, OpFOrdEqual = 180, OpPhi = 245, OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253
 };
 constexpr std::string_view base_names[] = {
     "xenos_constant", "xenos_abs", "xenos_saturate", "xenos_vertex_fetch", "xenos_texture_2d", "xenos_interpolator",
@@ -1319,11 +1319,22 @@ std::vector<u32> xenos_shader_generator::module(const UCODE::program &program, u
                 }
                 const u32 index = bound++;
                 put(code, OpCompositeExtract, {type_float, index, now(r[f.src_reg]), f.src_component});
-                const u32 flags = (f.index_rounded ? 1u : 0u) | (f.is_signed ? 2u : 0u) | (f.integer ? 4u : 0u);
+                const u32 flags = (f.index_rounded ? 1u : 0u) | (f.is_signed ? 2u : 0u) | (f.integer || f.no_zero ? 4u : 0u);
                 const u32 own = f.format < 64 && ids[vertex_fetch_first + f.format] ? vertex_fetch_first + f.format : 0;
-                const u32 v = own ? call(own, {index, uint_constant(f.slot), uint_constant(f.offset), uint_constant(f.stride), uint_constant(flags)})
+                u32 v = own ? call(own, {index, uint_constant(f.slot), uint_constant(f.offset), uint_constant(f.stride), uint_constant(flags)})
                                   : call(vertex_fetch, {index, uint_constant(f.slot), uint_constant(f.offset), uint_constant(f.stride),
                                                         uint_constant(f.format), uint_constant(flags)});
+                if (f.scaled) {
+                    const auto by = UCODE::fetch_scale_of(f);
+                    const auto four = [&](const std::array<float, 4> &k) {
+                        const u32 id = bound++;
+                        put(constants, OpConstantComposite, {type_vec4, id, float_constant(k[0]), float_constant(k[1]), float_constant(k[2]), float_constant(k[3])});
+                        return id;
+                    };
+                    const u32 add = four(by.add), times = four(by.times), sum = bound++, scaled = bound++;
+                    put(code, OpFAdd, {type_vec4, sum, v, add}), put(code, OpFMul, {type_vec4, scaled, sum, times});
+                    v = scaled;
+                }
                 r[f.dst_reg] = keep(r[f.dst_reg], fetched(now(r[f.dst_reg]), v, f.dst_swizzle));
             } break;
             case UCODE::step::kind::texture_fetch: {

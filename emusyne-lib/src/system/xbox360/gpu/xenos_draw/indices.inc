@@ -293,8 +293,8 @@ void fetch_indices(const UCODE::program &p, u64 met, std::vector<fetch_index> &k
                     if (from == UCODE::KEEP) continue;
                     fetch_index to{};
                     if (from == UCODE::ZERO || from == UCODE::ONE || (from < 4 && count && from >= count)) to = FLAG;
-                    else if (from < 4 && whole && !f.integer && !f.is_signed) to = FLAG;
-                    else if (from < 4 && whole && f.integer && mine.kind == FETCH_BY_VERTEX && sure && !depth && kinds.size() < 0xffff)
+                    else if (from < 4 && whole && !f.integer && !f.is_signed && !f.scaled) to = FLAG;
+                    else if (from < 4 && whole && f.integer && !f.scaled && mine.kind == FETCH_BY_VERTEX && sure && !depth && kinds.size() < 0xffff)
                         to = {FETCH_BY_FETCHED, from, static_cast<u16>(kinds.size())};
                     write(f.dst_reg, c, to, sure);
                 }

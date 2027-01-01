@@ -196,6 +196,10 @@ bool encode(const UCODE::program &program, std::vector<u32> &out, shape &made, s
                     why = "a vertex fetch's register, slot or format out of range";
                     return false;
                 }
+                if (f.scaled) {
+                    why = "a vertex fetch with an exponent adjust or signed numbers without a zero";
+                    return false;
+                }
                 const u32 flags = (f.index_rounded ? 1u : 0u) | (f.is_signed ? 2u : 0u) | (f.integer ? 4u : 0u);
                 w[2] = (f.src_reg + made.first) | (f.src_component & 3u) << 6 | (f.dst_reg + made.first) << 8 | selectors(f.dst_swizzle) << 14 | flags << 26;
                 w[3] = f.slot | f.format << 8;

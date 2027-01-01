@@ -36,7 +36,17 @@ struct vertex_fetch {
     bool is_signed{}, integer{}, index_rounded{};
     i32 exp_adjust{};
     u16 at{}; // the instruction it is, of the shader's
+    bool no_zero{};  // signed and normalised without a zero (signed_rf_mode): each n-bit number v is (v + 1/2) / (2^(n-1) - 1/2)
+    u32 scaled{};    // SCALED where its numbers go through fetch_scale_of after their conversion, else 0
 };
+constexpr u32 SCALED = 64; // (past every format: a switch by format and this takes the scaled ones apart at no cost to the others)
+
+// What a scaled vertex fetch's numbers go through, a component: (v + add) * times, v converted as the format says, or the whole
+// number where it has no zero. A component its format lacks stays as it is.
+struct fetch_scale {
+    std::array<float, 4> add{}, times{1.0f, 1.0f, 1.0f, 1.0f};
+};
+[[nodiscard]] fetch_scale fetch_scale_of(const vertex_fetch &f);
 
 struct texture_fetch {
     u32 src_reg{};

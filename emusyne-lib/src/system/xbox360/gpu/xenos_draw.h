@@ -77,7 +77,6 @@ struct shader {
     struct vertex_read {
         i32 guard;
         u32 offset, stride, format;
-        i32 exp_adjust;
         u32 slot;
     };
     struct texture_read {

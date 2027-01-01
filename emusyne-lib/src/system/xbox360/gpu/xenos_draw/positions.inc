@@ -248,7 +248,7 @@ bool fetched_positions(const shader &s, u64 met, const render_command &out, cons
             if ((st.op.vector_dest == reg && (st.op.vector_mask & lanes)) || (st.op.scalar_dest == reg && (st.op.scalar_mask & lanes))) return false;
         }
     }
-    if (!f || (f->format != VF_32_32_FLOAT && f->format != VF_32_32_32_FLOAT && f->format != VF_32_32_32_32_FLOAT)) return false;
+    if (!f || f->scaled || (f->format != VF_32_32_FLOAT && f->format != VF_32_32_32_FLOAT && f->format != VF_32_32_32_32_FLOAT)) return false;
     if (clip_space && f->format == VF_32_32_FLOAT) return false;
     const i32 m = out.vertices[f->slot];
     u32 lo = 0, hi = 0;
@@ -410,7 +410,7 @@ const UCODE::vertex_fetch *handed_on(const shader &s, u64 met, u32 what, u32 com
             if ((st.op.vector_dest == reg && st.op.vector_mask) || (st.op.scalar_dest == reg && st.op.scalar_mask)) return nullptr;
         }
     }
-    const u32 has = !f ? 0 : f->format == VF_32_32_32_32_FLOAT ? 4 : f->format == VF_32_32_32_FLOAT ? 3 : f->format == VF_32_32_FLOAT ? 2 : 0;
+    const u32 has = !f || f->scaled ? 0 : f->format == VF_32_32_32_32_FLOAT ? 4 : f->format == VF_32_32_32_FLOAT ? 3 : f->format == VF_32_32_FLOAT ? 2 : 0;
     return has >= components ? f : nullptr;
 }
 

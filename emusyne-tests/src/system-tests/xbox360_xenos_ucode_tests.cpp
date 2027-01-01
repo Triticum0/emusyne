@@ -401,6 +401,33 @@ int main() {
     check(U::parse(scalar, true, p, why, sizeof why) && p.steps.size() == 2 && p.steps[1].op.scalar_operands == 2 &&
               p.steps[1].op.scalar_a.component == ((0xe4u >> 6) + 3) % 4 && p.steps[1].op.scalar_b.component == (0xe4u & 3),
           "ADDs: a is src3's W lane, b its X lane");
+    // A vertex fetch's exponent adjust, and its signed numbers without a zero: what each component goes through.
+    {
+        std::vector<u32> fetches = VS;
+        check(U::parse(fetches, false, p, why, sizeof why) && !p.steps[0].vfetch.scaled, "a plain vertex fetch is not scaled");
+        const size_t at = 3u * p.steps[0].vfetch.at + 1;
+        const u32 plain = fetches[at] & ~(0x3fu << 24 | 0x3fu << 16 | 0xfu << 12);
+        const auto scale = [&](u32 format, u32 exponent, u32 how) {
+            fetches[at] = plain | (exponent & 0x3f) << 24 | format << 16 | how << 12;
+            check(U::parse(fetches, false, p, why, sizeof why), "it parses");
+            return U::fetch_scale_of(p.steps[0].vfetch);
+        };
+        U::fetch_scale s = scale(37, 3, 0);
+        check(p.steps[0].vfetch.scaled == U::SCALED && !p.steps[0].vfetch.no_zero && s.times == std::array<float, 4>{8.0f, 8.0f, 1.0f, 1.0f} && s.add == std::array<float, 4>{},
+              "32:32 floats times 2^3, what they lack as it is");
+        s = scale(6, static_cast<u32>(-2), 1);
+        check(!p.steps[0].vfetch.no_zero && s.times == std::array<float, 4>{0.25f, 0.25f, 0.25f, 0.25f}, "8:8:8:8 times 2^-2");
+        s = scale(7, 0, 5);
+        const auto of = [&](u32 c, float v) { return (v + s.add[c]) * s.times[c]; };
+        check(p.steps[0].vfetch.no_zero && of(0, 511.0f) == 1.0f && of(1, -512.0f) == -1.0f && std::fabs(of(2, 0.0f) - 0.5f / 511.5f) < 1e-9f && of(3, 1.0f) == 1.0f && of(3, -2.0f) == -1.0f,
+              "signed 10:10:10:2 without a zero: -1 to 1, 0 a half step");
+        scale(7, 0, 4);
+        check(!p.steps[0].vfetch.scaled, "unsigned: the field says nothing");
+        scale(7, 0, 7);
+        check(!p.steps[0].vfetch.scaled, "nor for whole numbers");
+        scale(37, 0, 5);
+        check(!p.steps[0].vfetch.scaled, "nor for floats");
+    }
     // A kill (kills_eq) parses in a pixel shader, and is refused in a vertex shader.
     scalar[9] = (35u << 26) | (0x0f << 16);
     check(U::parse(scalar, true, p, why, sizeof why), "a pixel shader's kill parses");
