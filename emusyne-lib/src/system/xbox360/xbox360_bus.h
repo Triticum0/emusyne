@@ -243,7 +243,7 @@ struct core final : jsm_system {
             if (late > worst) worst = late, worst_frame = frame;
         }
     } late_ms, late_blank, late_rise, late_lock, // and why: its thread awake that late, or waiting so long for the machine's lock
-      late_taken, // a vertical blank until its thread took the interrupt: what the game sees, whoever sent it
+      late_taken, // a vertical blank until the game's handler acknowledged it: what the game sees, whoever sent it
       late_audio; // the audio's millisecond begun, after it was queued (under the audio's lock)
     std::array<std::atomic<u64>, 3> pause_stages{}; // settle_kept_now's ticks: its pages waited for, the GPU's lock, the release
     std::array<u64, THREADS + 2> late_lock_owner{}; // over 1 ms, who held it (the last, none or no guest thread)
@@ -330,9 +330,7 @@ struct core final : jsm_system {
     // thread sends them where no thread can: none routed, or that one stopped or suspended, which the interrupt wakes. Overdue by
     // BLANK_OVERDUE it sends one too, and says so once: a fault to find. XBOX360_BLANK_BY_CPU=0: the clock's thread alone, as before.
     static constexpr u64 BLANK_OVERDUE = 100 * CLOCK_PERIOD; // machine cycles: 100 ms
-    std::atomic<u64> blank_told{0}; // the time of the oldest one raised and not taken yet (0: none)
-    std::atomic<u8> blank_vector{};
-    void note_blank_taken(PPC::core &c, u8 vector);
+    void note_blank_taken(u64 at); // (the display's lock held)
     // (For the log: how much of that stretch of machine time the thread spent on a core of the host.)
     void on_host_core(char *text, size_t size, u32 t, u64 from, u64 to);
     std::atomic<u32> blank_thread{~0u}; // as the last display interrupt was routed; ~0: nowhere

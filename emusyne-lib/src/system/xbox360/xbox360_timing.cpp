@@ -85,19 +85,18 @@ void core::on_host_core(char *text, size_t size, u32 t, u64 from, u64 to) {
         std::snprintf(text, size, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
 }
 
-// The vertical blank's interrupt as its thread takes it. Another thread that sends a blank on time makes it no earlier for the game
-// where this one is not there to take it.
-void core::note_blank_taken(PPC::core &c, u8) {
-    const u64 at = blank_told.exchange(0, std::memory_order_relaxed), now = rt_machine_at(host_clock.counter());
-    if (!at) return;
+// The vertical blank's handler in the guest, as it acknowledges the blank. Another thread that sends one on time makes it no earlier
+// for the game where the thread that takes it is not there.
+void core::note_blank_taken(u64 at) {
+    const u64 now = rt_machine_at(host_clock.counter());
     late_taken.note(now > at ? now - at : 0, frames);
     static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
-    if (!log || now <= at + CLOCK_PERIOD) return;
+    const PPC::core *const c = tls_cpu;
+    if (!log || now <= at + CLOCK_PERIOD || !c) return;
     char on_core[96];
-    on_host_core(on_core, sizeof on_core, static_cast<u32>(c.regs.pir), at, now);
-    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; guest pc %llx, where %u, parked %d; %s\n", static_cast<unsigned long long>(frames),
-                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c.regs.pir), static_cast<unsigned long long>(c.regs.pc), free_where[c.regs.pir & 7].load(std::memory_order_relaxed),
-                 free_parked[c.regs.pir & 7] ? 1 : 0, on_core);
+    on_host_core(on_core, sizeof on_core, static_cast<u32>(c->regs.pir), at, now);
+    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; %s\n", static_cast<unsigned long long>(frames),
+                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c->regs.pir), on_core);
 }
 
 // The calling thread's own vCPU timer, for its decrementer (free running at EL1): its handler

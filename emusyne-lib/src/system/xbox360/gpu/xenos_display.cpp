@@ -141,10 +141,7 @@ bool core::display_events(u64 now, char *why, size_t why_size, bool ahead) {
     };
     // The host GPU's device lost: the machine stops, at a vertical blank, with the renderer's word for it.
     if (blank && !ahead && cp.renderer.lost && cp.renderer.lost(cp.renderer.context, why, why_size)) return false;
-    raising_blank = vblank_raise; // (the line compare's is the same interrupt)
-    const bool raised = !vblank_raise || raise("vertical blank");
-    raising_blank = false;
-    if (!raised) return false;
+    if (vblank_raise && !raise("vertical blank")) return false;
     if (vline_raise && !raise("line compare")) return false;
     return true;
 }

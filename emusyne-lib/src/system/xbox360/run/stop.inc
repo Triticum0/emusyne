@@ -96,7 +96,7 @@ void core::free_stop() {
         std::fprintf(stderr, "[xbox360] SMC replies that waited behind another: %llu; not taken yet: %zu\n",
                      static_cast<unsigned long long>(smc.replies_behind), smc.replies.size());
     for (const auto &[what, l] : {std::pair{"milliseconds", late_ms}, std::pair{"vertical blanks", late_blank},
-                                  std::pair{"vertical blanks, until the game took them", late_taken},
+                                  std::pair{"vertical blanks, until the game's handler had them", late_taken},
                                   std::pair{"thread, awake for a millisecond", late_rise}, std::pair{"waits for the machine's lock", late_lock},
                                   std::pair{"audio milliseconds, begun after they were queued", late_audio}})
         if (l.count)

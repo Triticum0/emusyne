@@ -681,6 +681,7 @@ void core::reset() {
     xenos_gpu.graphics_interrupt = [](void *m, char *why, size_t why_size) {
         return static_cast<core *>(m)->graphics_interrupt(why, why_size);
     };
+    xenos_gpu.vblank_seen = [](void *m, u64 at) { static_cast<core *>(m)->note_blank_taken(at); };
     xenos_gpu.ana_write = [](void *m, u32 reg, u32 value) {
         auto &smc = static_cast<core *>(m)->smc;
         smc.ana[reg] = value;
@@ -972,8 +973,6 @@ bool core::graphics_interrupt(char *why, size_t why_size) {
         report_unmodelled("xbox360 Xenos", "the graphics interrupt raised while its routing (+0x104004C) is disabled or not yet written: dropped (inferred: bit 31 its enable, 0 at power-on)");
         return true;
     }
-    blank_vector.store(static_cast<u8>((route & 0x3f) << 2), std::memory_order_relaxed);
-    if (u64 none = 0; xenos_gpu.raising_blank) blank_told.compare_exchange_strong(none, std::max<u64>(xenos_gpu.vblank_at, 1), std::memory_order_relaxed);
     interrupt_wakes(iic.raise(static_cast<u8>((route & 0x3f) << 2), (route >> 8) & 0x3f));
     return true;
 }

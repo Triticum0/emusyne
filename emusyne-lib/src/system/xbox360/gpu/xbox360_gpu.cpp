@@ -295,6 +295,7 @@ bool core::display_write(u32 offset, u32 value, char *why, size_t why_size) {
     if (offset == VBLANK_STATUS && (std::byteswap(value) & 0x10)) {
         static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
         if (log && vblank_occurred) std::fprintf(stderr, "[vblank ack] %llu %llu\n", static_cast<unsigned long long>(vblanks), static_cast<unsigned long long>(clock.load()));
+        if (vblank_occurred && vblank_seen) vblank_seen(machine, vblank_at);
         vblank_occurred = false; // the acknowledge
     }
     if (offset == VLINE_STATUS && (std::byteswap(value) & 0x10)) vline_occurred = false;

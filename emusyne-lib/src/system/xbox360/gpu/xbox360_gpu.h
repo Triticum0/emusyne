@@ -187,7 +187,7 @@ struct core {
     std::atomic<u64> display_due{};
     // The vertical blanks raised, the machine time the last was due at (frame_origin + n periods + its line's offset), and
     // those that fell together with a later one (two due between two looks: one interrupt for both).
-    bool raising_blank{}; // the graphics interrupt being raised is a vertical blank's (its sender's alone)
+    void (*vblank_seen)(void *machine, u64 at){}; // its handler acknowledges the vertical blank of machine time `at`
     u64 vblanks{}, vblank_at{}, vblanks_merged{}, vblanks_unseen{}; // unseen: raised with the last not acknowledged yet
     // `ahead`: by the machine's timeline thread before it has the machine's lock (the GPU's clock and the renderer's loss left to
     // its next event in turn).
