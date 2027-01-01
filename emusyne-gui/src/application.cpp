@@ -920,9 +920,11 @@ static int named_player_pad(const AppSettings &settings, const char *core_key, i
 }
 
 // Each connected pad's port (0: none): the player it is named for, else its saved one unless another pad is named
-// for that, else the lowest of the system's ports no other pad has, in pad
-// order, so two new pads take two ports. The keyboard and mouse don't count; with every port taken a pad gets none,
-// or the one of a Steam Deck's own controls.
+// for that, else the one it has had in this run of the machine (a controller that comes or goes moves no other player), else
+// the lowest of the system's ports no other pad has, in pad
+// order, so two new pads take two ports. The keyboard and mouse don't count; with every port taken a pad gets none.
+// A Steam Deck's own controls take one that is left over, and give theirs up for a controller that would get none (a docked
+// Deck, three players, and an Xbox 360's three ports).
 // The running machine's ports when it is the system `core_key` names, else the catalog's.
 static std::vector<int> resolve_pad_ports(const AppSettings &settings, const char *core_key, const full_system *fsys) {
     const int pads = gp::count();
@@ -942,34 +944,40 @@ static std::vector<int> resolve_pad_ports(const AppSettings &settings, const cha
             saved[i] = player;
             if (player >= 1 && player <= 4) taken[player] = true;
         }
-    std::vector<controller_port> ports;
-    bool resolved_ports = false;
+    bool all_saved = true;
+    for (int i = 0; i < pads; ++i)
+        if (saved[i] >= 0) result[i] = saved[i];
+        else all_saved = false;
+    if (all_saved) return result;
+    const char *running = fsys && fsys->sys ? AppSettings::sys_to_core_key(fsys->sys->kind) : nullptr;
+    const bool runs = running && std::strcmp(running, core_key) == 0 && fsys->machine && fsys->machine->devices;
+    const std::vector<controller_port> ports = runs ? controller_ports(core_key, fsys->machine->devices.get(), fsys->machine->root_device_id)
+                                                    : controller_ports(core_key, nullptr, 0);
+    bool open[5]{};
+    for (const controller_port &port : ports)
+        if (port.number >= 1 && port.number <= 4) open[port.number] = !taken[port.number];
+    std::map<u32, int> none, &given = runs ? fsys->pad_ports_given : none;
+    const auto id = [](int pad) { return static_cast<u32>(SDL_GetGamepadID(gp::handle(pad))); };
+    const auto take = [&](int pad, int port) {
+        open[port] = false;
+        result[pad] = given[id(pad)] = port;
+    };
+    const auto waits = [&](int pad) { return saved[pad] < 0 && !result[pad]; };
+    for (int i = 0; i < pads; ++i)
+        if (const auto had = given.find(id(i)); saved[i] < 0 && had != given.end() && had->second >= 1 && open[had->second]) take(i, had->second);
+    int left = static_cast<int>(std::count(std::begin(open), std::end(open), true));
+    for (int i = 0; i < pads; ++i) left -= waits(i) && !gp::deck_controls_idx(i);
+    for (int i = 0; i < pads && left < 0; ++i)
+        if (saved[i] < 0 && result[i] && gp::deck_controls_idx(i)) {
+            open[std::exchange(result[i], 0)] = true;
+            given.erase(id(i));
+            ++left;
+        }
     for (int i = 0; i < pads; ++i) {
-        if (saved[i] >= 0) {
-            result[i] = saved[i];
-            continue;
-        }
-        if (!resolved_ports) {
-            const char *running = fsys && fsys->sys ? AppSettings::sys_to_core_key(fsys->sys->kind) : nullptr;
-            ports = running && std::strcmp(running, core_key) == 0 && fsys->machine && fsys->machine->devices
-                ? controller_ports(core_key, fsys->machine->devices.get(), fsys->machine->root_device_id)
-                : controller_ports(core_key, nullptr, 0);
-            resolved_ports = true;
-        }
-        for (const controller_port &port : ports) // by number
-            if (port.number >= 1 && port.number <= 4 && !taken[port.number]) {
-                result[i] = port.number;
-                taken[port.number] = true;
-                break;
-            }
-    }
-    // More controllers than ports: a Steam Deck's own controls give theirs up, unless it was chosen for them (a docked Deck, three
-    // players, and an Xbox 360's three ports).
-    for (size_t own = 0; own < result.size(); ++own) {
-        if (saved[own] >= 0 || result[own] < 1 || !gp::deck_controls_idx(static_cast<i32>(own))) continue;
-        for (size_t i = 0; i < result.size(); ++i)
-            if (saved[i] < 0 && !result[i] && !gp::deck_controls_idx(static_cast<i32>(i))) {
-                result[i] = std::exchange(result[own], 0);
+        if (!waits(i) || (gp::deck_controls_idx(i) && left-- <= 0)) continue;
+        for (int port = 1; port <= 4; ++port)
+            if (open[port]) {
+                take(i, port);
                 break;
             }
     }
@@ -5870,6 +5878,7 @@ void imgui_emusyne_app::gui_mt_stop()
     g_timed_mouse.store(false, std::memory_order_relaxed);
     release_host_display();
     stop_host_vsync();
+    if (fsys && fsys->left_behind) return; // cut off before: nothing of it is touched again
     // A machine stopped while its shaders were still being prepared: its thread never started,
     // but the rest of gui_mt_start's setup is undone below.
     const bool was_pending = emu_start_pending;
@@ -5891,11 +5900,33 @@ void imgui_emusyne_app::gui_mt_stop()
     // The machine stops at its frame's end. One that does not get there in 5 s (a worker it waits on
     // gone: a 360 device worker's EL1 fault, 2026-12-12, left the GUI's close waiting for ever) has its
     // vCPUs forced out of the VM, its run ending as after a fault, and is torn down; said in the log.
-    emu_thread.stop(std::chrono::milliseconds(el1_installed ? 5000 : 0), [] {
+    const bool ended = emu_thread.stop(std::chrono::milliseconds(el1_installed ? 5000 : 0), [] {
         std::fprintf(stderr, "[emusyne] the machine did not reach its frame's end within 5 s of being stopped: its vCPUs "
                              "forced out of the VM\n");
-        el1::abandon_guest("stopped while its frame could not end (a vCPU the frame waits on did not come back)");
+        el1::abandon_guest("it did not end when it was told to, and was cut off after 5 seconds. What it had saved is on its hard drive. To run "
+                           "another game, quit Emusyne and start it again");
     });
+    // A machine cut off as it ran cannot be taken down: threads of it may never come back (in a host call that does not end), its locks
+    // may be held for good, and half of it still counts on the rest. It stays as it is, and the window goes on.
+    const bool left = el1_installed && (!ended || el1::abandoned_reason());
+#if EMUSYNE_HAS_CORE(xbox360)
+    // It did not close properly: its mark stays, and its next start looks at its saves as after a crash. Its drive's watcher reads it under its
+    // lock, which one left behind may hold for good: not waited for.
+    if (left && fsys && fsys == x360_saves_for) {
+        x360_saves_mark.clear();
+        exit_signals::remove_once_saved({});
+        x360_saves_watch_ends.store(true, std::memory_order_release);
+        if (x360_saves_watcher.joinable()) x360_saves_watcher.detach();
+    }
+#endif
+    if (left) {
+        exit_signals::save_disks_within(3000, "a machine cut off as it ran"); // what it wrote, put whole on them
+        std::fprintf(stderr, "[emusyne] a machine cut off as it ran is left as it is%s: its memory and its drives are kept until Emusyne is closed\n",
+                     ended ? "" : ", a thread of it still running");
+        if (fsys) fsys->left_behind = true;
+        mt_in_advance.store(false, std::memory_order_release);
+        return;
+    }
     detach_dc_host();
     if (el1_installed) {
 #if EMUSYNE_HAS_CORE(dreamcast)
@@ -6057,6 +6088,13 @@ void imgui_emusyne_app::reap_fsys()
     if (fsys_to_delete.empty()) return;
     wait_gpu_idle();
     for (auto *f : fsys_to_delete) {
+        if (f->left_behind) {
+            // Not deleted, nor its renderer (gui_mt_stop): only the window's own hold on its pictures goes.
+            destroy_host_display_imports();
+            if (f->sys && f->sys == xbox_host_renderer_core) xbox_host_renderer = nullptr, xbox_host_renderer_core = nullptr;
+            if (f->sys && f->sys == x360_host_renderer_core) x360_host_renderer = nullptr, x360_host_renderer_core = nullptr;
+            continue;
+        }
         // What holds a machine by its address goes with it: the next machine's core may take the same
         // address, and would inherit the old one's renderer (its targets, textures and job counts).
         if (f->sys && f->sys == xbox_host_renderer_core) retire_xbox_host_renderer();
@@ -19592,6 +19630,10 @@ void imgui_emusyne_app::do_power_off(bool keep_machine)
     gui_mt = false;
     fsys->run_state = FSS_pause;
     fsys->audio.lock_all();
+    if (fsys->left_behind) { // (its devices may be locked for good)
+        release_input_capture();
+        return;
+    }
     fsys->sync_persistent_storage(true);
     fsys->machine->devices->power_off();
     // A powered-off machine drives nothing, so without this the last frame it happened to draw
@@ -21806,6 +21848,7 @@ void imgui_emusyne_app::at_end()
     end_x360_saves_run();
 #endif
     reap_fsys();
+    if (fsys && fsys->left_behind) fsys = nullptr;
     if (fsys) {
         wait_gpu_idle();
         // Do NOT destroy_system() early here. ~full_system() persists the machine bundle and flushes/closes
