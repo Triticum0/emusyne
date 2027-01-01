@@ -120,7 +120,7 @@ foreach(_variant "xenos_resolve;1;-DSOURCE=1" "xenos_resolve;2;-DSOURCE=2" "xeno
                  "xenos_resolve;5;-DSOURCE=5" "xenos_resolve;6;-DSOURCE=6" "xenos_resolve;7;-DSOURCE=7"
                  "xenos_resolve;8;-DSOURCE=8" "xenos_resolve;9;-DSOURCE=9"
                  "xenos_resolve;10;-DSOURCE=10" "xenos_resolve;11;-DSOURCE=11" "xenos_resolve;12;-DSOURCE=12" "xenos_resolve;13;-DSOURCE=13"
-                 "xenos_resolve;14;-DSOURCE=14" "xenos_resolve;15;-DSOURCE=15"
+                 "xenos_resolve;14;-DSOURCE=14" "xenos_resolve;15;-DSOURCE=15" "xenos_resolve;16;-DGENERAL=1"
                  "xenos_untile;1;-DTO_IMAGE=1")
     list(GET _variant 0 _name)
     list(GET _variant 1 _number)

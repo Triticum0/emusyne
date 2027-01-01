@@ -29,6 +29,7 @@
 #include "render/xenos_shader_interp.h"
 #include "render/xenos_zpd_reuse.h"
 #include "system/xbox360/gpu/xenos_cp.h"
+#include "system/xbox360/gpu/xenos_resolve_texel.h"
 #include "system/xbox360/gpu/xenos_texture.h"
 #include "system/xbox360/gpu/xenos_tiling.h"
 #include "vma/vk_mem_alloc.h"

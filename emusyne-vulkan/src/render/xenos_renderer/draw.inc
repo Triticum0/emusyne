@@ -497,7 +497,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             auto written_too = decode_cache.end();
             u32 surface = c.memory[0].address, surface_x = 0, surface_y = 0; // the texture's address, and the destination's origin in it
             u64 version_before = 0;
-            if (decoded_resolves && partial_decodes && (c.keep_picture == c.depth_resolve()) && !c.traced && c.rare().taken_pages.empty() && !overwritten_next(n)) {
+            if (decoded_resolves && partial_decodes && !resolve_general(c) && (c.keep_picture == c.depth_resolve()) && !c.traced && c.rare().taken_pages.empty() && !overwritten_next(n)) {
                 const u32 dest = c.reg(CTX::RB_COPY_DEST_BASE), info = c.reg(CTX::RB_COPY_DEST_INFO), to = (info >> 7) & 0x3f;
                 const u32 from = c.depth_resolve() ? 0 : (c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf;
                 const u32 pitch = ((c.reg(CTX::RB_COPY_DEST_PITCH) & 0x3fff) + 31) & ~31u, log2 = X::texel_bytes_log2(to);
@@ -1723,7 +1723,14 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
         push.flags = (info >> 24) & 1;
         push.scale = std::ldexp(1.0f, static_cast<i32>(info << 10) >> 26);
         const u32 sf = (c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf;
-        if (depth) {
+        if (resolve_general(c)) {
+            // Any other pair of formats (xenos_resolve_texel.h): the destination's in flags bits 8-13, the number type 14-16, raw 17, the
+            // host's pixel 20-23 (as `source` says it), the target's format 24-27; mode the endian swap, its 64- and 128-bit ones too.
+            push.kind = 15;
+            push.mode = info & 7;
+            push.flags |= ((info >> 7) & 0x3f) << 8 | ((info >> 13) & 7) << 14 | (((c.reg(CTX::RB_COPY_CONTROL) >> 20) & 3) ? 0u : 1u << 17) |
+                          resolve_host_pixel(sf, float32) << 20 | sf << 24;
+        } else if (depth) {
             push.kind = 5;
             push.flags |= (depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? 2u : 0u) | (((c.reg(CTX::RB_DEPTH_INFO) >> 16) & 1) ? 4u : 0u);
         } else if (sf == 0xe && ((info >> 7) & 0x3f) == 30) {
@@ -1971,6 +1978,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             const size_t holding = most ? mem.pending.size() : static_cast<size_t>(std::ranges::count_if(mem.pending, holds));
             if ((holding >= (most ? most : 8) || mem.pending.size() >= 128) && !flush_encodes(cb, slot.pool, made, mem, false)) return false;
             deferred_encode e;
+            e.general = push.kind == 15;
             e.pixels = r.readback;
             e.stencil = r.stencil;
             r.readback = {};
@@ -2044,7 +2052,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                                                         : direct ? resolve_direct_layout : resolve_layout;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           picture_out ? (direct ? resolve_picture_pipelines[direct->pipeline & 1] : resolve_buffers_picture_pipeline)
-                                      : direct ? resolve_direct_pipelines[direct->pipeline] : resolve_pipeline);
+                                      : direct ? resolve_direct_pipelines[direct->pipeline] : push.kind == 15 ? general_resolves() : resolve_pipeline);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, own_layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cb, own_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
         vkCmdDispatch(cb, (c.rect_w + 7) / 8, (c.rect_h + 7) / 8, 1);
@@ -2943,7 +2951,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                 // go into the picture from the owner. XBOX360_PICTURE_THROUGH=0: none, the view brought up to date first.
                 static const bool picture_through = !(test_env("XBOX360_PICTURE_THROUGH") && test_env("XBOX360_PICTURE_THROUGH")[0] == '0');
                 const bool own_picture = c.keep_picture && resolve_pictures[n].img;
-                if (view_of && through_on && direct_resolves && c.gpu_memory && (c.keep || (through_unkept && encoded_readback)) && !c.traced && !verify_encode &&
+                if (view_of && through_on && direct_resolves && c.gpu_memory && (c.keep || (through_unkept && encoded_readback)) && !c.traced && !verify_encode && !resolve_general(c) &&
                     (!own_picture || (picture_through && view_of->img.format == t->img.format && view_of->samples == VK_SAMPLE_COUNT_1_BIT &&
                                       t->samples == VK_SAMPLE_COUNT_1_BIT && !view_code))) {
                     const VkFormat f = t->img.format;
@@ -3279,11 +3287,14 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             // (XBOX360_DIRECT_RESOLVES=3, a test for replays, which keep none on the GPU: one not kept is read from its target too, the
             // bytes the GPU made of it brought back.)
             static const bool unkept_too = test_env("XBOX360_DIRECT_RESOLVES") && test_env("XBOX360_DIRECT_RESOLVES")[0] == '3';
-            if (direct_resolves && c.gpu_memory && (c.keep || (unkept_too && encoded_readback)) && !c.traced && !verify_encode) {
+            // (A pair of formats by general_resolves: from the target's copy in a buffer.)
+            if (direct_resolves && c.gpu_memory && (c.keep || (unkept_too && encoded_readback)) && !c.traced && !verify_encode && !resolve_general(c)) {
                 // Kept on the GPU: converted from the target itself, no copy of it made first.
                 const u32 select = (c.reg(CTX::RB_COPY_CONTROL) >> 4) & 7;
                 const bool multisampled = t->samples != VK_SAMPLE_COUNT_1_BIT;
+                const bool pair = t->samples == VK_SAMPLE_COUNT_4_BIT && (select == 4 || select == 5); // (samples 0 and 1, or 2 and 3)
                 const bool average = multisampled && (select == 6 || (t->samples == VK_SAMPLE_COUNT_2_BIT && select == 4));
+                const u32 samples_read = average ? static_cast<u32>(t->samples) << 4 : pair ? 2u << 4 | (select - 4) * 2 << 8 : multisampled ? select << 8 : 0u;
                 const VkFormat f = t->img.format;
                 const u32 words = f == TARGET_FORMAT ? 0 : f == PACKED10_FORMAT ? 1 : f == VK_FORMAT_R16G16B16A16_SFLOAT ? 2
                                 : f == VK_FORMAT_R32G32B32A32_SFLOAT ? 3 : f == VK_FORMAT_R32_SFLOAT ? 4 : f == VK_FORMAT_R32G32_SFLOAT ? 5 : ~0u;
@@ -3310,7 +3321,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                     const u32 view = !through ? 0u
                                               : 1u << 24 | (t->msaa == 2 ? 1u << 12 : 0u) | (t->msaa ? 1u << 13 : 0u) | (read.msaa == 2 ? 1u << 14 : 0u) |
                                                     (read.msaa ? 1u << 15 : 0u) | view_code << 16;
-                    const u32 source = words | (average ? static_cast<u32>(t->samples) << 4 : 0u) | (multisampled && !average ? select << 8 : 0u) | view;
+                    const u32 source = words | samples_read | view;
                     resolve_texture_push push{conversion_of(c, r.float32, false), into->push.kind, into->push.signs, into->push.image_format, into->push.scale, 0};
                     push.to.source = source;
                     direct_source back{};
@@ -3404,7 +3415,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
                     phase(PHASE_ENCODE);
                     const direct_source from{read.img.view, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, read.samples != VK_SAMPLE_COUNT_1_BIT ? 1u : 0u,
-                                             words | (average ? static_cast<u32>(t->samples) << 4 : 0u) | (multisampled && !average ? select << 8 : 0u) | view};
+                                             words | samples_read | view};
                     // (Converted first: an encode put off that reads the picture's old pixels runs before it; then its own pixels into the picture.)
                     const bool encoded = encode_resolve(c, r, false, &from);
                     resolves.push_back(r);
@@ -3442,7 +3453,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                 image_barrier(cb, single.handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
                 // copy_sample_select: 6 the samples averaged (4 on a 2x target, its two), else one
-                // sample (the capture refused a 4x target's pairs): read by a compute pass into a
+                // sample, or a 4x target's pair averaged (4 and 5): read by a compute pass into a
                 // buffer, copied into the single-sampled image as the averaging would leave it.
                 const u32 select = (c.reg(CTX::RB_COPY_CONTROL) >> 4) & 7;
                 if (select == 6 || (t->samples == VK_SAMPLE_COUNT_2_BIT && select == 4)) {
@@ -4839,6 +4850,9 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
         b.kept = c.keep;
         b.float32 = r.float32;
         b.pair32 = r.pair32;
+        b.general = resolve_general(c);
+        b.control = c.reg(CTX::RB_COPY_CONTROL);
+        b.source_format = (c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf;
         if (const u32 sf = (c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf; !b.depth && (sf == 2 || sf == 3 || sf == 4 || sf == 5 || sf == 6 || sf == 7 || sf == 0xc)) {
             b.wide = true;
             b.packed10 = sf == 2;

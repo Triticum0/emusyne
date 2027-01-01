@@ -836,11 +836,28 @@ void xenos_renderer::teardown() {
         if (*l) vkDestroyPipelineLayout(device, *l, nullptr), *l = {};
     for (VkDescriptorSetLayout *l : {&resolve_picture_set_layout, &resolve_buffers_picture_set_layout})
         if (*l) vkDestroyDescriptorSetLayout(device, *l, nullptr), *l = {};
-    for (VkPipeline *p : {&resolve_pipeline, &untile_direct_pipeline, &untile_pipeline, &depth_sample_pipeline, &colour_sample_pipeline})
+    for (VkPipeline *p : {&resolve_pipeline, &resolve_general_pipeline, &untile_direct_pipeline, &untile_pipeline, &depth_sample_pipeline, &colour_sample_pipeline})
         if (*p) vkDestroyPipeline(device, *p, nullptr), *p = {};
     for (VkPipelineLayout *l : {&view_picture_layout, &resolve_direct_layout, &untile_direct_layout, &resolve_layout, &untile_layout, &depth_sample_layout, &colour_sample_layout, &export_layout})
         if (*l) vkDestroyPipelineLayout(device, *l, nullptr), *l = {};
     for (VkDescriptorSetLayout *l : {&view_picture_set_layout, &resolve_direct_set_layout, &untile_direct_set_layout, &resolve_set_layout, &untile_set_layout, &depth_sample_set_layout, &colour_sample_set_layout, &export_set_layout, &export_texture_set_layout})
         if (*l) vkDestroyDescriptorSetLayout(device, *l, nullptr), *l = {};
     device = {};
+}
+
+VkPipeline xenos_renderer::general_resolves() {
+    if (resolve_general_pipeline) return resolve_general_pipeline;
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof xenos_resolve_16_spv;
+    mi.pCode = xenos_resolve_16_spv;
+    VkShaderModule module{};
+    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return resolve_pipeline;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+    ci.layout = resolve_layout;
+    const bool made = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &resolve_general_pipeline) == VK_SUCCESS && resolve_general_pipeline;
+    vkDestroyShaderModule(device, module, nullptr);
+    if (made) return resolve_general_pipeline;
+    report_unmodelled("xenos renderer", "the general resolve's shader could not be made: its bytes are wrong");
+    return resolve_pipeline;
 }

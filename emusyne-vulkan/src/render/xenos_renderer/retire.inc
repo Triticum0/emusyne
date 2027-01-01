@@ -137,9 +137,34 @@ void xenos_renderer::retire(in_flight &slot) {
             pixels = depth_words.data();
             free_buffer(r.stencil);
         }
-        if (r.traced && !r.wide && !r.pair32) dump_resolve(r, pixels);
+        if (r.traced && !r.wide && !r.pair32 && !r.general) dump_resolve(r, pixels);
         if (!in_ram) {
             if (deferred_error.empty()) deferred_error = "xenos renderer: a resolve's store is outside RAM";
+        } else if (r.general) {
+            // Any other pair of formats (xenos_resolve_texel.h; xenos_resolve.comp's kind 15): its texel's bytes at the pixel's tiled
+            // place, each where the endian mode puts it.
+            const X::resolve_pair formats = X::resolve_pair::of(r.source_format, false, r.control, r.info);
+            const auto *words = static_cast<const u32 *>(r.data.mapped);
+            const auto *halves = static_cast<const u16 *>(r.data.mapped);
+            const auto *floats = static_cast<const float *>(r.data.mapped);
+            const u32 form = resolve_host_pixel(r.source_format, r.float32), log2b = X::resolve_fields_of(formats.dest).bytes_log2(), mask = X::resolve_endian_mask(formats.endian);
+            for (u32 y = 0; y < r.rect_h; ++y)
+                for (u32 x = 0; x < r.rect_w; ++x) {
+                    const size_t i = size_t{y} * r.rect_w + x;
+                    const size_t at = size_t{X::tiled_offset_2d(r.rect_x + x, r.rect_y + y, r.pitch, log2b)} << log2b;
+                    if (((at | mask) | ((size_t{1} << log2b) - 1)) >= size_t{r.extent}) continue;
+                    std::array<float, 4> v{0, 0, 0, 1};
+                    for (u32 k = 0; k < 4; ++k) {
+                        if (form == 0) v[k] = static_cast<float>((words[i] >> (8 * k)) & 0xff) / 255.0f;
+                        else if (form == 1) v[k] = k == 3 ? static_cast<float>(words[i] >> 30) / 3.0f : static_cast<float>((words[i] >> (10 * k)) & 0x3ff) / 1023.0f;
+                        else if (form == 2) v[k] = half_to_float(halves[4 * i + k]);
+                        else if (form == 3) v[k] = floats[4 * i + k];
+                        else if (k < form - 3) v[k] = floats[(form - 3) * i + k];
+                    }
+                    const std::array<u32, 4> texel = formats.raw ? X::resolve_raw(formats, v) : X::resolve_texel(formats, v);
+                    for (u32 b = 0; b < 1u << log2b; ++b) out[(at + b) ^ mask] = static_cast<u8>(texel[b >> 2] >> (8 * (b & 3)));
+                }
+            if (!encoded) jsm::g_ram_write_log.note(memory->ram + r.address, size_t{r.extent});
         } else if (r.pair32) {
             // A 32:32 float target's two floats a pixel into 32:32 float (two words, 8-byte texels),
             // 32-bit float (red, 4-byte texels) or 16:16 float (red the low half of one word), each
@@ -454,6 +479,14 @@ void xenos_renderer::retire(in_flight &slot) {
                                  static_cast<unsigned long long>(encode_checks[0]), static_cast<unsigned long long>(encode_checks[1]));
             }
             free_buffer(r.encoded);
+        }
+        // XBOX360_RESOLVE_HASH=1 (a test's, with XBOX360_VERIFY_ENCODE=1): the bytes of each resolve as converted here, by a hash.
+        static const bool hashed = test_env("XBOX360_RESOLVE_HASH") != nullptr;
+        if (hashed && encoded) {
+            u64 h = 1469598103934665603ull;
+            for (const u8 b : check) h = (h ^ b) * 1099511628211ull;
+            std::fprintf(stderr, "[resolve hash] %llu %08x info %08x source %x %u,%u %ux%u %016llx%s\n", static_cast<unsigned long long>(r.serial), r.address, r.info, r.source_format, r.rect_x,
+                         r.rect_y, r.rect_w, r.rect_h, static_cast<unsigned long long>(h), r.general ? " general" : "");
         }
         free_buffer(r.data);
     }

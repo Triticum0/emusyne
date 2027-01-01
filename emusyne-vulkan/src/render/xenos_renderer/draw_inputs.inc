@@ -202,6 +202,13 @@ struct export_push {
     u32 count, dest_begin, dest_bytes, unused;
 };
 
+// A resolve whose pair of formats has no path of its own (xenos_resolve_texel.h), and how its target's pixels lie in the host's words:
+// 0 8:8:8:8, 1 10:10:10:2, 2 four halves, 3 four 32-bit floats, 4 one, 5 two.
+bool resolve_general(const X::render_command &c) {
+    return !(c.reg(CTX::RB_COPY_DEST_INFO) & 8) && X::resolve_goes_general(X::resolve_pair::of((c.reg(CTX::color_info(c.resolve_source())) >> 16) & 0xf, c.depth_resolve(), c.reg(CTX::RB_COPY_CONTROL), c.reg(CTX::RB_COPY_DEST_INFO)));
+}
+u32 resolve_host_pixel(u32 format, bool float32) { return format <= 1 ? 0 : format == 2 ? 1 : format == 0xe ? 4 : format == 0xf ? 5 : float32 ? 3 : 2; }
+
 // xenos_resolve.comp's and xenos_untile.comp's push constants.
 struct resolve_push {
     u32 rect_x, rect_y, rect_w, rect_h;

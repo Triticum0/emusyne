@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "helpers/int.h"
+#include "xenos_resolve_texel.h"
 #include "xenos_texture.h"
 #include "xenos_ucode.h"
 
@@ -1594,6 +1595,9 @@ bool capture(const u32 *file, const u8 *ram, u64 ram_size, const std::shared_ptr
              const std::shared_ptr<const shader> &ps, u32 initiator, u32 dma_base, u32 dma_size, render_command &out,
              bool &recorded, char *why, size_t why_size, const pending_list *pending = nullptr,
              texture_index *textures = nullptr);
+// A resolve's pair of formats goes by the general conversion. XBOX360_RESOLVE_GENERAL=1 (a test's): one with a path of its own too, whose
+// bytes must come out the same.
+[[nodiscard]] bool resolve_goes_general(const resolve_pair &p);
 // A memory export for the GPU (render_command::kind::memory_export): the vertex shader's state and
 // vertex streams as a draw's, the destination's bytes from `begin` (`bytes` long), the vertices
 // `indices`. needs_settle where a stream or the destination is in a pending resolve. `keep`: its destination may stay in the

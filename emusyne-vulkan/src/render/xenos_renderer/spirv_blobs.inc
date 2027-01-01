@@ -151,6 +151,10 @@ const u32 xenos_resolve_9_spv[] = {
 #include "xenos_resolve_9.comp.spv.inc"
 };
 
+const u32 xenos_resolve_16_spv[] = {
+#include "xenos_resolve_16.comp.spv.inc"
+};
+
 const u32 xenos_resolve_10_spv[] = {
 #include "xenos_resolve_10.comp.spv.inc"
 };

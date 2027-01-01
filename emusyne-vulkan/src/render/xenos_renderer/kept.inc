@@ -281,7 +281,7 @@ bool xenos_renderer::flush_encodes(VkCommandBuffer cb, VkDescriptorPool pool, ba
                                     ? VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &from_picture, nullptr, nullptr}
                                     : VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[i], nullptr};
                 vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
-                if (const VkPipeline own = e.words ? words_pipeline : pictured ? resolve_direct_pipelines[0] : resolve_pipeline; own != bound)
+                if (const VkPipeline own = e.words ? words_pipeline : pictured ? resolve_direct_pipelines[0] : e.general ? general_resolves() : resolve_pipeline; own != bound)
                     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bound = own);
                 const VkPipelineLayout own_layout = pictured ? resolve_direct_layout : resolve_layout;
                 if (!first) {

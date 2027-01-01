@@ -21,6 +21,7 @@
 #include "helpers/test_env.h"
 #include "xenos_draw.h"
 #include "xenos_export.h"
+#include "xenos_resolve_texel.h"
 #include "xenos_texture.h"
 #include "xenos_tiling.h"
 
@@ -29,6 +30,11 @@
 #include "xenos_dump.h"
 
 namespace XBOX360::XENOS {
+
+bool resolve_goes_general(const resolve_pair &p) {
+    static const bool all = test_env("XBOX360_RESOLVE_GENERAL") != nullptr;
+    return !resolve_has_own_path(p) || (all && !p.depth && !resolve_pair_unknown(p));
+}
 
 namespace {
 // RB_MODECONTROL's EDRAM modes (Xenia's ModeControl).
