@@ -3472,6 +3472,21 @@ u64 imgui_emusyne_app::xbox_frame_period_ns() const
     return 0;
 }
 
+// Whether the game keeps up: all but one in fifty of its pictures finished before the next one's scheduled time, a field after their own.
+// Behind as soon as that fails; keeping up again after 2 s with a tenth of a field to spare, so that a game near it does not go to and fro.
+bool imgui_emusyne_app::xbox_pictures_keep_up()
+{
+    static struct { u64 spare_since; bool behind; } state{};
+    const u64 now = SDL_GetTicksNS(), lag = xbox_display_due_lag(), field = xbox_frame_period_ns();
+    if (!field) return true;
+    if (lag > field) state.behind = true, state.spare_since = 0;
+    else if (state.behind && lag < field - field / 10) {
+        if (!state.spare_since) state.spare_since = now;
+        else if (now - state.spare_since > 2'000'000'000) state.behind = false;
+    } else state.spare_since = 0;
+    return !state.behind;
+}
+
 // theta: how long before the refresh a picture's scheduled capture must be to show at it. The captures are on a
 // fixed grid, so theta moves a picture to the other refresh only as it passes one: it is held 1 ms clear of them.
 // It grows at once to what the latch and the typical publish lag need; it shrinks only after 2 s with room, so a
@@ -22881,7 +22896,10 @@ static int vulkan_main(imgui_emusyne_app &app) {
             // before it are taken, with no hold.
             const u64 theta = g_vsync_virtual.load(std::memory_order_relaxed) ? latch_lead + 500'000
                                                                               : app.xbox_held_theta(latch_lead, refresh_ns);
-            app.host_display_due_by = refresh_ns > theta ? refresh_ns - theta : 0;
+            // That while the game keeps up, for even motion. Behind, a picture would wait for its time long after it is finished
+            // and be drawn over meanwhile (Hydro Thunder Hurricane: 60 ms from flip to screen, a third never shown): the newest
+            // that is finished at the latch, whatever its time.
+            app.host_display_due_by = app.xbox_pictures_keep_up() && refresh_ns > theta ? refresh_ns - theta : 0;
             due_boundary = app.host_display_due_by;
             g_latch = before_refresh(paced_refresh, latch_lead);
             jsm::waiting w("the window's frame start before the latch (paced)");
@@ -23149,7 +23167,8 @@ static int vulkan_main(imgui_emusyne_app &app) {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cb, &bi);
         if (g_latch.time_since_epoch().count()) {
-            app.wait_xbox_display_due(app.host_display_due_by, g_latch);
+            if (app.host_display_due_by) app.wait_xbox_display_due(app.host_display_due_by, g_latch);
+            else app.wait_xbox_display(std::chrono::steady_clock::time_point::max(), g_latch); // (to the latch: no picture ends it)
             app.retake_host_display();
             latch_began_ns = SDL_GetTicksNS();
         }

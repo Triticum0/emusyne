@@ -609,6 +609,7 @@ struct imgui_emusyne_app {
     u64 xbox_never_shown() const; // pictures a newer one's time came before
     u64 xbox_frame_period_ns() const;
     u64 xbox_held_theta(u64 latch_lead, u64 refresh_ns);
+    bool xbox_pictures_keep_up();
     void retake_host_display();
     u64 xbox_display_due_lag() const;
     u64 xbox_display_due_lag_p50() const;
