@@ -101,33 +101,101 @@ void engine::forget_returns() {
         if (core *const at = c.load(std::memory_order_acquire)) at->forget_notes();
 }
 
-// The MMU took away what `count` linear pages from `first` showed, or shows another page there: the traces that run on into
-// them go, with their blocks' pages, as where the code there is written.
-void engine::mapping_gone(u32 first, u32 count) {
-    const std::lock_guard held(lock);
+// A block whose trace went, or was never taken into use: its first code or its cells count from anew, and it gets another.
+void engine::ask_again(block &b) {
+    b.native_tried = b.wanted = false;
+    b.runs = first_runs;
+    if (b.cells) b.cells[0].p.entry.unused = 0;
+}
+
+// The native code of these blocks goes, and nothing else of their pages: the code they were made from is as it was, and only what
+// their traces run on into no longer stands. (Their whole pages went with them before. A title's start takes every mapping at
+// once: 47,000 blocks for 1,900, 10 ms on the thread that sends the vertical blanks, and each of them made again after it.)
+void engine::drop_traces(std::vector<u64> keys) {
+    // The ways into a region run its code, and go with it.
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (const auto it = blocks.find(keys[i]); it != blocks.end() && it->second->native)
+            keys.insert(keys.end(), it->second->native->ways_at.begin(), it->second->native->ways_at.end());
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     std::vector<u32> pages;
-    for (u32 page = first; page < first + count && page < LINEAR_CODE_PAGES; ++page) {
-        if (!run_into[page].exchange(0, std::memory_order_acq_rel)) continue;
-        --run_into_count;
-        ++stats.mappings_gone;
-        const auto traces_there = runs_into.find(page);
-        if (traces_there == runs_into.end()) continue;
-        for (const u64 key : traces_there->second)
-            if (auto it = blocks.find(key); it != blocks.end() && it->second->native) pages.push_back(it->second->physical >> 12), ++stats.mapping_traces;
-        runs_into.erase(traces_there);
+    std::unordered_set<const block *> whole;
+    bool went = false;
+    for (const u64 key : keys) {
+        const auto it = blocks.find(key);
+        if (it == blocks.end() || !it->second->native || it->second->native->first) continue;
+        block &b = *it->second;
+        const u32 page = b.physical >> 12;
+        pages.push_back(page);
+        // Every way to it back to the dispatch: its own page's exits wait for a block there again, the other pages' are kept for one.
+        if (!b.linked.empty()) {
+            auto &waiting = pending_links[page][key];
+            for (const auto &[from, offset] : b.linked) jit::unlink(*from, offset), waiting.emplace_back(from, offset);
+            b.linked.clear();
+        }
+        if (const auto far = far_exits.find(page); far != far_exits.end())
+            if (const auto to = far->second.find(key); to != far->second.end())
+                for (const far_exit &e : to->second) jit::unlink(*e.from, e.offset), ++far_links_cut;
+        for (cell *l : b.links_in) __atomic_store_n(&l->p.raw, reinterpret_cast<u64>(b.P()), __ATOMIC_RELEASE);
+        for (jit::native_block *const n : {b.native.get(), b.led.get()})
+            if (n) by_code.erase(reinterpret_cast<uintptr_t>(n->code)), drop_far_exits(*n), drop_near_exits(*n);
+        went = true, ++stats.gone_blocks[static_cast<u32>(gone::MAPPING)];
+        if (b.cells) {
+            // A thread may be in it still: kept with the dropped blocks until none is.
+            auto gone = std::make_unique<block>();
+            gone->native = std::move(b.native), gone->led = std::move(b.led);
+            graveyard.push_back(std::move(gone));
+            ask_again(b);
+        } else {
+            // (Made native from its first run, and its first code led on into the trace: made again at its next entry.)
+            whole.insert(&b);
+            graveyard.push_back(std::move(it->second));
+            blocks.erase(it);
+        }
     }
     std::sort(pages.begin(), pages.end());
     pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
-    stats.mapping_pages += pages.size();
-    for (const u32 page : pages) invalidate_page(page, gone::MAPPING);
+    stats.mapping_pages += pages.size(), stats.gone_pages[static_cast<u32>(gone::MAPPING)] += pages.size();
+    for (const u32 page : pages) {
+        if (const auto there = by_page.find(page); !whole.empty() && there != by_page.end()) std::erase_if(there->second, [&](const block *b) { return whole.contains(b); });
+        // (Under the lock, as in invalidate_page: who counts the dropped blocks finds no way left into them. Those that stay are
+        // entered again by the dispatch's miss.)
+        if (m.invalidate_code) m.invalidate_code(m.opaque, page);
+    }
+    if (went) forget_returns();
+}
+
+// The MMU took away what `count` linear pages from `first` showed, or shows another page there: the traces that run on into
+// them go.
+void engine::mapping_gone(u32 first, u32 count) {
+    const std::lock_guard held(lock);
+    std::vector<u64> keys;
+    for (u32 page = first; page < first + count && page < LINEAR_CODE_PAGES; ++page) take_run_ons(page, keys);
+    if (!keys.empty()) drop_traces(std::move(keys));
+}
+void engine::mark_run_into(u32 page) {
+    run_into_pages.push_back(page);
+    if (run_into_pages.size() < 8192 || run_into_pages.size() < 4 * size_t{run_into_count.load(std::memory_order_relaxed)}) return;
+    std::erase_if(run_into_pages, [&](u32 at) { return !mapping_of(at); });
+    std::sort(run_into_pages.begin(), run_into_pages.end());
+    run_into_pages.erase(std::unique(run_into_pages.begin(), run_into_pages.end()), run_into_pages.end());
+}
+void engine::take_run_ons(u32 page, std::vector<u64> &keys) {
+    if (!run_into[page].exchange(0, std::memory_order_acq_rel)) return;
+    --run_into_count;
+    ++stats.mappings_gone;
+    const auto traces_there = runs_into.find(page);
+    if (traces_there == runs_into.end()) return;
+    keys.insert(keys.end(), traces_there->second.begin(), traces_there->second.end());
+    runs_into.erase(traces_there);
 }
 void engine::mappings_gone() {
     if (!run_into_count.load(std::memory_order_acquire)) return; // (a whole TLB is cleared by 256 of these and more)
     const std::lock_guard held(lock);
-    std::vector<u32> linear;
-    for (u32 page = 0; page < LINEAR_CODE_PAGES; ++page)
-        if (mapping_of(page)) linear.push_back(page);
-    for (const u32 page : linear) mapping_gone(page, 1);
+    std::vector<u64> keys;
+    for (const u32 page : run_into_pages) take_run_ons(page, keys);
+    run_into_pages.clear();
+    if (!keys.empty()) drop_traces(std::move(keys));
 }
 
 void engine::invalidate_all() {
@@ -148,6 +216,7 @@ void engine::invalidate_all() {
     region_places.clear();
     for (u32 page = 0; page < LINEAR_CODE_PAGES; ++page) run_into[page].store(0, std::memory_order_relaxed);
     run_into_count = 0;
+    run_into_pages.clear();
     forget_returns();
     // Every thread selects its context again before it next runs.
     epoch.fetch_add(1, std::memory_order_acq_rel);

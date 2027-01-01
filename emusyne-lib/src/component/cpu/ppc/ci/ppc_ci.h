@@ -208,7 +208,8 @@ struct block {
     std::unique_ptr<jit::native_block> led;
     i32 runs{};    // of its first run's code, the entries left until its trace is wanted (jit::trace::first)
     bool wanted{}; // it was
-    // The exits of its own page's native code linked to its first run's: on to its trace, once it has one.
+    // The exits of its own page's native code linked to its own: on to its trace once it has one, back to the dispatch where
+    // that goes alone (engine::drop_traces).
     std::vector<std::pair<jit::native_block *, u32>> linked;
     // Built in real mode in 64-bit mode: its branches and exits carry the entry PC's key (key
     // folding, ppc_ci.cpp folds). Native code: the x86-64 tier's alone (jit::trace::keyed).
@@ -275,7 +276,7 @@ struct counters : hot_counters {
     std::array<u64, 6> gone_pages{}, gone_blocks{};
     // Pages traces run on into whose mapping went or changed (mapping_gone), the pages of blocks invalidated for it, and those
     // found changed at a compile, no change told of.
-    u64 mappings_gone{}, mapping_traces{}, mapping_pages{}, mappings_missed{};
+    u64 mappings_gone{}, mapping_pages{}, mappings_missed{};
     // Free running's kicks that moved native code to the exit context.
     u64 exit_context_kicks{}, handed_exits{};
     // What ended chains (the budget exits' causes): kick_budget's and leave_soon's calls.
@@ -366,6 +367,7 @@ struct engine {
     std::unique_ptr<std::atomic<u64>[]> traced_pages{new std::atomic<u64>[(1u << 20) / 64]{}};
     std::unique_ptr<std::atomic<u32>[]> run_into{new std::atomic<u32>[1u << 20]{}}; // (mapping_of)
     std::atomic<u32> run_into_count{};
+    std::vector<u32> run_into_pages; // those marked since all of them last went (a page again where it was marked again; under the lock)
     void note_traced(u32 page) {
         traced_pages[(page >> 6) & ((1u << 14) - 1)].fetch_or(1ull << (page & 63), std::memory_order_acq_rel);
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -536,6 +538,8 @@ struct engine {
     // Every thread's notes of calls forgotten: native code goes, or no longer stands for its address.
     void forget_returns();
     void mapping_gone(u32 first, u32 count);
+    void mark_run_into(u32 page);
+    void take_run_ons(u32 page, std::vector<u64> &keys);
     void mappings_gone();
     // The tables blocks are found by, at the size of a large game's from the start. One that grows is made again with every
     // entry of it put in anew, by the thread that builds the block over its limit and with the engine's lock held: 2.5 ms at
@@ -756,6 +760,9 @@ struct engine {
     std::unordered_map<u32, std::unordered_map<u64, std::vector<far_exit>>> far_exits;
     u64 far_links_made{}, far_links_cut{};
     void drop_far_exits(jit::native_block &nb);
+    void drop_near_exits(jit::native_block &nb);
+    void ask_again(block &b);
+    void drop_traces(std::vector<u64> keys);
     // The guest instruction native code at `native_pc` runs (a site's: a memory access's), or false
     // where it is no native block's (the interpreter's own code, say) or the engine's lock is held
     // elsewhere (tried, not waited for: a hardware watchpoint's handler asks, wherever it stopped).

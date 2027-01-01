@@ -75,7 +75,7 @@ void engine::link_native(block *b) {
         }
         if (auto f = blocks.find(key); f != blocks.end() && f->second->native) {
             links_made += jit::link(nb, l.offset, *f->second->native);
-            if (f->second->native->first) f->second->linked.emplace_back(&nb, l.offset);
+            f->second->linked.emplace_back(&nb, l.offset);
         } else {
             pending_links[l.physical >> 12][key].emplace_back(&nb, l.offset);
         }
@@ -83,7 +83,7 @@ void engine::link_native(block *b) {
     if (auto page = pending_links.find(b->physical >> 12); page != pending_links.end()) {
         if (auto p = page->second.find(key_of(b->ea, b->physical, b->sf)); p != page->second.end()) {
             for (const auto &[from, offset] : p->second) links_made += jit::link(*from, offset, nb);
-            if (nb.first) b->linked.insert(b->linked.end(), p->second.begin(), p->second.end());
+            b->linked.insert(b->linked.end(), p->second.begin(), p->second.end());
             page->second.erase(p);
         }
     }
@@ -104,6 +104,21 @@ void engine::drop_far_exits(jit::native_block &nb) {
         std::erase_if(target->second, [&](const far_exit &e) { return e.from == &nb && e.offset == l.offset; });
         if (target->second.empty()) page->second.erase(target);
         if (page->second.empty()) far_exits.erase(page);
+    }
+}
+
+// The same for its exits within its page, where the page stays.
+void engine::drop_near_exits(jit::native_block &nb) {
+    const u32 page = nb.physical >> 12;
+    const auto waiting = pending_links.find(page);
+    const auto its = [&](const std::pair<jit::native_block *, u32> &e) { return e.first == &nb; };
+    for (const auto &l : nb.links) {
+        if (l.physical >> 12 != page) continue;
+        jit::unlink(nb, l.offset);
+        const u64 key = (static_cast<u64>(static_cast<u32>(l.ea)) << 32) | l.physical | (nb.sf ? 1ull << 31 : 0);
+        if (const auto to = blocks.find(key); to != blocks.end()) std::erase_if(to->second->linked, its);
+        if (waiting != pending_links.end())
+            if (const auto at = waiting->second.find(key); at != waiting->second.end()) std::erase_if(at->second, its);
     }
 }
 
