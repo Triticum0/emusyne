@@ -766,6 +766,13 @@ struct imgui_emusyne_app {
     // lowest of the system's ports no other pad has, in pad order.
     [[nodiscard]] std::vector<int> pad_ports(const char *core_key) const;
     [[nodiscard]] int pad_port(const char *core_key, int pad_index) const;
+    // The controllers whose buttons are hotkeys, a bit each: those of the player that "Controller hotkeys" names. All of them where
+    // that is Any, without a game, and where that player has none (its battery empty): a game is never left without its menu.
+    [[nodiscard]] u32 hotkey_pads() const;
+    static constexpr const char *controller_hotkey_names[] = {"Any", "P1 only", "P2 only", "P3 only", "P4 only"};
+    static constexpr const char *controller_hotkeys_help =
+        "Whose controller opens the menu over a game (the Guide button, or View + Menu held) and has the hotkeys set to a controller's "
+        "buttons. If that player has no controller connected, every controller does.";
     // Once a frame, before update_input: when the inputs' assignments, the pads or the game change,
     // reconcile_follow_plugs.
     void follow_inputs();

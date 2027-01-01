@@ -8,8 +8,8 @@
 
 class hotkey_input {
 public:
-    // Once a frame, when ImGui and the pads have its inputs.
-    void new_frame(const AppSettings &settings);
+    // Once a frame, when ImGui and the pads have its inputs. `pads`: the controllers whose buttons are hotkeys, a bit each.
+    void new_frame(const AppSettings &settings, u32 pads = ~0u);
     [[nodiscard]] bool pressed(hotkey id) const;
     [[nodiscard]] bool held(hotkey id) const;
     // A combination of several inputs is held: they are no other control's until they are let go.
@@ -25,5 +25,6 @@ private:
     };
     std::array<state, hotkey_count> states{};
     const AppSettings *settings{};
+    u32 pads{~0u};
     bool combinations{}, any_held{};
 };

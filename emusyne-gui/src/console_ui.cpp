@@ -2742,6 +2742,7 @@ std::vector<console_ui::settings_row> console_ui::settings_rows(imgui_emusyne_ap
         rows.push_back({settings_row::quit, "Quit"});
     } else if (page == settings_page::hotkeys) {
         rows.push_back({settings_row::heading, "Hotkeys"});
+        rows.push_back({settings_row::controller_hotkeys, "Controller hotkeys"});
         for (const hotkey_action &h : hotkey_actions) rows.push_back({.kind = settings_row::hotkey, .label = h.label, .action = h.id});
         rows.push_back({settings_row::heading, "Light gun"});
         for (const lightgun_button &b : lightgun_buttons) rows.push_back({.kind = settings_row::hotkey, .label = b.label, .action = b.id});
@@ -3442,6 +3443,11 @@ void console_ui::change_setting(imgui_emusyne_app &app, const settings_row &row,
     case settings_row::perf_log:
         app.settings.set<setting::perf_log>(app.settings.get<setting::perf_log>() ? 0 : 1);
         break;
+    case settings_row::controller_hotkeys: {
+        constexpr int n = static_cast<int>(std::size(imgui_emusyne_app::controller_hotkey_names));
+        app.settings.set<setting::controller_hotkeys>(((app.settings.get<setting::controller_hotkeys>() + (step ? step : 1)) % n + n) % n);
+        break;
+    }
     case settings_row::vrr_display:
         app.vrr_display = !app.vrr_display;
         app.settings.set_setting_bool("vrr_display", app.vrr_display);
@@ -3696,6 +3702,8 @@ static std::string setting_value(imgui_emusyne_app &app, const console_ui::setti
     case console_ui::settings_row::full_gui: return app.console.active ? "Off" : "On";
     case console_ui::settings_row::picture_window: return app.settings.get<setting::picture_window>() ? "On" : "Off";
     case console_ui::settings_row::perf_log: return app.settings.get<setting::perf_log>() ? "On" : "Off";
+    case console_ui::settings_row::controller_hotkeys:
+        return imgui_emusyne_app::controller_hotkey_names[std::clamp(app.settings.get<setting::controller_hotkeys>(), 0, 4)];
     case console_ui::settings_row::vrr_display: return app.vrr_display ? "On" : "Off";
     case console_ui::settings_row::snap_refresh: return app.settings.get<setting::snap_refresh>() ? "On" : "Off";
     case console_ui::settings_row::notify_updates: return app.settings.get<setting::notify_updates>() ? "On" : "Off";
@@ -4027,6 +4035,8 @@ void console_ui::render_settings(imgui_emusyne_app &app, ImDrawList *dl, float s
         } else if (row.kind == settings_row::inspector_memory) {
             help = "The share of this computer's memory the Render Inspector may keep an Xbox game's frames in, for its "
                    "window and its capture hotkeys. More keeps more frames of a heavy game.";
+        } else if (row.kind == settings_row::controller_hotkeys) {
+            help = imgui_emusyne_app::controller_hotkeys_help;
         } else if (row.kind == settings_row::vrr_display) {
             help = imgui_emusyne_app::vrr_display_help;
         } else if (row.kind == settings_row::snap_refresh) {
@@ -6458,7 +6468,8 @@ void console_ui::render_in_game(imgui_emusyne_app &app) {
     update_marks(app, dl, s, now);
     update_capture(app, dl, s, now);
     // L5 turns the performance overlay on or off, as its hotkey does (application.cpp).
-    const bool stats_held = gp::stats_button_held();
+    const u32 hotkey_pads = app.hotkey_pads(); // ("Controller hotkeys")
+    const bool stats_held = gp::stats_button_held(hotkey_pads);
     if (stats_held && !stats_button_was) step_perf_overlay(app);
     stats_button_was = stats_held;
     // F1 unless the keys are the guest's (captured) or a text field's: its F1 is its own.
@@ -6482,11 +6493,12 @@ void console_ui::render_in_game(imgui_emusyne_app &app) {
 #endif
         bool chord = false, guide = asked || strip_clicked || tapped || (host_keys && ImGui::IsKeyPressed(ImGuiKey_F1, false));
         for (int p = 0; p < gp::count(); ++p) {
+            if (p >= 32 || !(hotkey_pads >> p & 1)) continue;
             chord |= gp::button_idx(p, SDL_GAMEPAD_BUTTON_BACK) && gp::button_idx(p, SDL_GAMEPAD_BUTTON_START);
             guide |= gp::button_pressed_idx(p, SDL_GAMEPAD_BUTTON_GUIDE);
         }
         if (app.hotkey_state.combination_held()) chord = false; // a hotkey of several buttons, perhaps these
-        chord |= gp::rear_buttons_held();
+        chord |= gp::rear_buttons_held(hotkey_pads);
         if (!chord) hold_since = -1.0;
         else if (hold_since < 0) hold_since = now;
         if (guide || (chord && now - hold_since >= 0.4)) {

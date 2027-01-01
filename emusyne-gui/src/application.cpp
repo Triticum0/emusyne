@@ -993,6 +993,17 @@ int imgui_emusyne_app::pad_port(const char *core_key, int pad_index) const {
     return pad_index >= 0 && pad_index < static_cast<int>(ports.size()) ? ports[pad_index] : 0;
 }
 
+u32 imgui_emusyne_app::hotkey_pads() const {
+    const int pads = std::min(gp::count(), 32), player = std::clamp(settings.get<setting::controller_hotkeys>(), 0, 4);
+    const char *const core_key = fsys && fsys->sys ? AppSettings::sys_to_core_key(fsys->sys->kind) : nullptr;
+    if (!player || pads < 2 || !core_key) return ~0u;
+    const std::vector<int> ports = pad_ports(core_key);
+    u32 its = 0;
+    for (int i = 0; i < pads && i < static_cast<int>(ports.size()); ++i)
+        if (ports[i] == player) its |= 1u << i;
+    return its ? its : ~0u;
+}
+
 static std::vector<controller_port> running_controller_ports(const full_system *fsys, const char *core_key) {
     if (!core_key || !fsys || !fsys->sys || !fsys->machine || !fsys->machine->devices) return {};
     const char *running = AppSettings::sys_to_core_key(fsys->sys->kind);
@@ -10893,6 +10904,15 @@ void imgui_emusyne_app::render_settings_page_hotkeys()
                        "Esc keeps the one it has.");
     ImGui::PopStyleColor();
     ImGui::Spacing();
+    int whose = std::clamp(settings.get<setting::controller_hotkeys>(), 0, 4);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Controller hotkeys");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", controller_hotkeys_help);
+    ImGui::SameLine(key_col);
+    ImGui::SetNextItemWidth(160.f);
+    if (ImGui::Combo("##controller_hotkeys", &whose, controller_hotkey_names, IM_ARRAYSIZE(controller_hotkey_names)))
+        settings.set<setting::controller_hotkeys>(whose);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", controller_hotkeys_help);
     for (const HkRow &row : hk_rows) {
         ImGui::PushID(static_cast<int>(row.id) + 200);
         ImGui::AlignTextToFramePadding();
@@ -20373,7 +20393,7 @@ void imgui_emusyne_app::mainloop(ImGuiIO& io) {
     if (needs_first_run) { render_first_run_screen(); return; } // full-window mode until a profile is chosen
     look_for_xbox360_ask();
     { u64 _rp0=SDL_GetTicksNS(); reap_fsys(); g_ml_reap_ns += SDL_GetTicksNS()-_rp0; } // free cores deferred from last frame's switch (GPU now idle) before any drawing
-    hotkey_state.new_frame(settings);
+    hotkey_state.new_frame(settings, hotkey_pads());
     if (exit_by_hotkey(io)) return;
     watch_launch_values();
     tick_perf_log(io);
