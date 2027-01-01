@@ -33,6 +33,7 @@
 #include "helpers/test_env.h"
 #include "xbox360_audio.h"
 #include "xbox360_disc_reader.h"
+#include "xbox360_disk_worker.h"
 #include "xbox360_wait_loop.h"
 #include "xbox360_xma.h"
 #include "xbox360_bar_registers.h"
@@ -1283,6 +1284,10 @@ struct core final : jsm_system {
     // once). One over (disc_came): the drive takes its data at the machine's next step.
     disc_reader_thread disc_reads;
     std::atomic<bool> disc_came{false};
+    // The hard disk's reads, writes and flushes on a thread of its own (disk_worker), free running; one over: disk_came.
+    disk_worker disk_work;
+    std::atomic<bool> disk_came{false};
+    void disk_work_came();
     void disc_data_came();
     bool insert_disc(read_file_buf &file, const disc_layout *files = nullptr); // (files: a folder's, in the image's place)
     void eject_disc();

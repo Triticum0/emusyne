@@ -430,6 +430,7 @@ bool core::advance_machine(u64 step) {
     std::atomic_ref<u64>(machine_cycles).store(before + step, std::memory_order_release);
     if (blank_trail_now.on) blank_trail_now.step_marks[0] = host_clock.counter();
     if (disc_came.load(std::memory_order_relaxed) && disc_came.exchange(false, std::memory_order_acquire)) disc_data_came();
+    if (disk_came.load(std::memory_order_relaxed) && disk_came.exchange(false, std::memory_order_acquire)) disk_work_came();
     if (blank_trail_now.on) blank_trail_now.step_marks[1] = host_clock.counter();
     // XBOX360_SATA_DELAY_US: a held transfer whose time has come moves now. The hard disk's, free running with a helper
     // thread, as that thread's job (under the machine's lock, as a guest thread's own move): its write is the host's file's
