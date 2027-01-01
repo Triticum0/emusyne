@@ -165,6 +165,9 @@ bool core::clock_display(bool ahead) {
         blanks_ahead += ahead;
         (tls_cpu ? blanks_by_cpu : blanks_by_clock).fetch_add(1, std::memory_order_relaxed);
         const u64 real = rt_machine_at(host_clock.counter());
+        if (!tls_cpu && real > xenos_gpu.vblank_at + BLANK_OVERDUE && takes_blanks(blank_thread.load(std::memory_order_relaxed)))
+            report_unmodelled("xbox360", "a vertical blank its hardware thread had not sent 100 ms after its time: sent by the clock's thread (a fault to find; by thread)",
+                              blank_thread.load(std::memory_order_relaxed));
         // The field this blank leads into: when its picture is to be seen, the grid the window paces to.
         if (auto *grid = xenos_gpu.cp.renderer.field_due) {
             flip_catcher::field f{};
