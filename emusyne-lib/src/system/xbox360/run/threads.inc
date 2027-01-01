@@ -97,7 +97,7 @@ bool core::free_turn(PPC::core &c) {
     }
     bool parked;
     free_where[c.regs.pir].store(1, std::memory_order_relaxed);
-    if (dec_local) c.check_live_dec();
+    own_events(c);
     const u32 t = c.regs.pir;
     // Three cores: a thread parked (park) is passed by until an event or its limit, unless its
     // decrementer or an interrupt is pending for it.
@@ -416,7 +416,7 @@ bool core::asked_in_place(PPC::core &c) {
             return true;
         if ((o != t && free_bells[o].rung.load(std::memory_order_seq_cst)) || (core_slice_end[w] && now >= core_slice_end[w])) return true;
         if (o != t && park_until[o] && now >= park_until[o]) return true;
-        if (const u64 due = o != t ? dec_counter(threads[o]) : ~0ull; due != ~0ull && now >= due) return true;
+        if (const u64 due = o != t ? own_due(o) : ~0ull; due != ~0ull && now >= due) return true;
         if (!w && std::atomic_ref<u64>(machine_cycles).load(std::memory_order_acquire) >= free_end.load(std::memory_order_acquire)) return true;
         return idle_parking && idle_top_of(c.regs.pc);
     };
@@ -425,7 +425,7 @@ bool core::asked_in_place(PPC::core &c) {
         PPC::jit::ask_leave(c);
         return false;
     }
-    if (dec_local) c.check_live_dec();
+    own_events(c);
     const u32 version = iic.version[t].load(std::memory_order_acquire);
     take_external(c, true);
     iic_seen[t] = version;

@@ -492,7 +492,7 @@ bool core::poll_call(PPC::core &c, u32 n, u64 &cycles) {
         }
         // Its own decrementer due: the interrupt is the thread's to take (inside this call it cannot, and
         // the sleep would end at once, again and again, until the limit).
-        if (dec_local && dec_counter(threads[th]) <= at) {
+        if (dec_local && own_due(th) <= at) {
             site.by_event.fetch_add(1, std::memory_order_relaxed);
             break;
         }

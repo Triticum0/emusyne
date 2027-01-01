@@ -33,6 +33,7 @@
 #include "helpers/test_env.h"
 #include "xbox360_audio.h"
 #include "xbox360_disc_reader.h"
+#include "xbox360_disk_worker.h"
 #include "xbox360_wait_loop.h"
 #include "xbox360_xma.h"
 #include "xbox360_bar_registers.h"
@@ -249,6 +250,7 @@ struct core final : jsm_system {
             if (late > worst) worst = late, worst_frame = frame;
         }
     } late_ms, late_blank, late_rise, late_lock, // and why: its thread awake that late, or waiting so long for the machine's lock
+      late_taken, // a vertical blank until the game's handler acknowledged it: what the game sees, whoever sent it
       late_audio; // the audio's millisecond begun, after it was queued (under the audio's lock)
     std::array<std::atomic<u64>, 3> pause_stages{}; // settle_kept_now's ticks: its pages waited for, the GPU's lock, the release
     std::array<u64, THREADS + 2> late_lock_owner{}; // over 1 ms, who held it (the last, none or no guest thread)
@@ -327,6 +329,34 @@ struct core final : jsm_system {
     // run_free). dec_counter: the host counter at a thread's decrementer deadline (~0: none).
     bool dec_local{};
     u64 dec_counter(PPC::core &c);
+    // The vertical blank's interrupt is its hardware thread's own, free running: the one it is routed to (the Xenos bridge's
+    // +0x104004C; 2 by the kernel) waits for the display's next event (GPU::core::display_due, which all share) as for its own
+    // decrementer, by its own timer, running or asleep, and sends it. No other host thread has to get a core first for that, which
+    // took 17 ms on a Steam Deck at times. Where it is at the host's side as the time comes, it sends the blank as it is back: it
+    // could not take the interrupt before. What else goes by the blanks is worked out from the time itself (field_at). The clock's
+    // thread sends them where no thread can: none routed, or that one stopped or suspended, which the interrupt wakes. Overdue by
+    // BLANK_OVERDUE it sends one too, and says so once: a fault to find. XBOX360_BLANK_BY_CPU=0: the clock's thread alone, as before.
+    static constexpr u64 BLANK_OVERDUE = 100 * CLOCK_PERIOD; // machine cycles: 100 ms
+    void note_blank_taken(u64 at); // (the display's lock held)
+    // (For the log: how much of that stretch of machine time the thread spent on a core of the host.)
+    void on_host_core(char *text, size_t size, u32 t, u64 from, u64 to);
+    std::atomic<u32> blank_thread{~0u}; // as the last display interrupt was routed; ~0: nowhere
+    std::atomic<u32> display_sending{}; // a thread is sending the display's events
+    std::atomic<u64> blanks_by_cpu{}, blanks_by_clock{};
+    u64 blanks_looked_at{};
+    [[nodiscard]] bool takes_blanks(u32 t) const;
+    // When the clock's thread sends the display's next event.
+    [[nodiscard]] u64 clocks_display_due() const {
+        const u32 t = blank_thread.load(std::memory_order_relaxed);
+        const bool its_own = takes_blanks(t) && !threads[t].stopped && !std::atomic_ref<bool>(const_cast<bool &>(threads[t].suspended)).load(std::memory_order_acquire);
+        return xenos_gpu.display_due.load(std::memory_order_relaxed) + (its_own ? BLANK_OVERDUE : 0);
+    }
+    [[nodiscard]] u64 timeline_bound() const; // the machine time the display's events may be sent up to now
+    u64 own_due(u32 t); // the host counter at a thread's next own event: its decrementer's, and the display's where it takes that
+    void own_events(PPC::core &c);
+    struct own_span { u32 what; u64 from, to; };
+    std::array<u64, 8> own_looked{}, own_gpu_wait{}; // (XBOX360_VBLANK_LOG: machine times, each thread's own)
+    std::array<own_span, 8> own_call{};
     void arm_dec(PPC::core &c, bool fired = false);
     // The decrementer deadline (time base) each thread's timer is armed for: arming writes the
     // virtual timer's registers, which the hypervisor traps, so only when it changes (~0: none).
@@ -1268,6 +1298,10 @@ struct core final : jsm_system {
     // once). One over (disc_came): the drive takes its data at the machine's next step.
     disc_reader_thread disc_reads;
     std::atomic<bool> disc_came{false};
+    // The hard disk's reads, writes and flushes on a thread of its own (disk_worker), free running; one over: disk_came.
+    disk_worker disk_work;
+    std::atomic<bool> disk_came{false};
+    void disk_work_came();
     void disc_data_came();
     bool insert_disc(read_file_buf &file, const disc_layout *files = nullptr); // (files: a folder's, in the image's place)
     void eject_disc();

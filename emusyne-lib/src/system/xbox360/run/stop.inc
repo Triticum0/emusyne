@@ -96,6 +96,7 @@ void core::free_stop() {
         std::fprintf(stderr, "[xbox360] SMC replies that waited behind another: %llu; not taken yet: %zu\n",
                      static_cast<unsigned long long>(smc.replies_behind), smc.replies.size());
     for (const auto &[what, l] : {std::pair{"milliseconds", late_ms}, std::pair{"vertical blanks", late_blank},
+                                  std::pair{"vertical blanks, until the game's handler had them", late_taken},
                                   std::pair{"thread, awake for a millisecond", late_rise}, std::pair{"waits for the machine's lock", late_lock},
                                   std::pair{"audio milliseconds, begun after they were queued", late_audio}})
         if (l.count)
@@ -103,8 +104,9 @@ void core::free_stop() {
                          static_cast<unsigned long long>(l.count), l.total / 3.2e6 / l.count, static_cast<unsigned long long>(l.over_1ms),
                          static_cast<unsigned long long>(l.over_5ms), l.worst / 3.2e6, static_cast<unsigned long long>(l.worst_frame));
     std::fprintf(stderr, "[xbox360] vertical blanks raised with the last one not acknowledged yet: %llu; interrupts taken in the middle of a wait for the GPU: %llu; "
-                         "display events sent while another thread held the machine's lock: %llu\n",
-                 static_cast<unsigned long long>(xenos_gpu.vblanks_unseen), static_cast<unsigned long long>(gave_way.load()), static_cast<unsigned long long>(blanks_ahead));
+                         "display events sent while another thread held the machine's lock: %llu; vertical blanks sent by their own hardware thread %llu, by the clock's %llu\n",
+                 static_cast<unsigned long long>(xenos_gpu.vblanks_unseen), static_cast<unsigned long long>(gave_way.load()), static_cast<unsigned long long>(blanks_ahead),
+                 static_cast<unsigned long long>(blanks_by_cpu.load()), static_cast<unsigned long long>(blanks_by_clock.load()));
     if (const u64 n = turns_passed.load())
         std::fprintf(stderr, "[xbox360] waits for the GPU's copies that gave the core's turn to its other thread: %llu, ms parked by thread %.0f %.0f %.0f %.0f %.0f %.0f\n",
                      static_cast<unsigned long long>(n), take_park_ticks[0] * 1e3 / host_clock.counter_hz, take_park_ticks[1] * 1e3 / host_clock.counter_hz,

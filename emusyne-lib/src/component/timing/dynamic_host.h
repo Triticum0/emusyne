@@ -31,6 +31,10 @@ struct host_timer {
     // The VM's counter stops while the Mac sleeps, the host's does not.
     u64 (*thread_counter)(){};
     void (*release)(void *board){};
+    // For logs: how long a worker's thread ran on a core of the host between two counters, and over how long that was seen, in
+    // ms, and how long it wanted one and had none (negative where the host does not say); false where nothing is known (null: no
+    // such count).
+    bool (*ran)(unsigned worker, u64 from, u64 to, double &ran_ms, double &seen_ms, double &waited_ms){};
 
     [[nodiscard]] bool ready() const { return counter && counter_hz && arm && disarm && wait_until; }
     [[nodiscard]] u64 thread_now() const { return thread_counter ? thread_counter() : counter(); }

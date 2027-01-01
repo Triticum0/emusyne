@@ -174,6 +174,10 @@ void core::arm_traps() {
 }
 
 bool core::run_host_call(PPC::core &c, u32 n, u64 &cycles) {
+    // XBOX360_VBLANK_LOG: when it was made and how long it took (own_events).
+    static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
+    struct spanned { core *m; u32 t; ~spanned() { if (m) m->own_call[t].to = m->rt_machine_at(m->host_clock.counter()); } } span{log && free_running.load(std::memory_order_relaxed) ? this : nullptr, static_cast<u32>(c.regs.pir & 7)};
+    if (span.m) own_call[span.t] = {n, rt_machine_at(host_clock.counter()), 0};
     if (n >= POLL_CALL_BASE && n < POLL_CALL_BASE + POLL_SITES) return poll_call(c, n - POLL_CALL_BASE, cycles);
     if (n >= WAIT_CALL_BASE && n < WAIT_CALL_BASE + WAIT_SITES) return wait_call(c, n - WAIT_CALL_BASE, cycles);
     if (n >= TRAP_CALL_BASE && n < TRAP_CALL_BASE + TRAPS) {

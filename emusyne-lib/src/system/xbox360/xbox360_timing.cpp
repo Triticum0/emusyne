@@ -26,6 +26,82 @@ u64 core::dec_counter(PPC::core &c) {
     return now + tick_per_mc.floor(ticks * 64);
 }
 
+bool core::takes_blanks(u32 t) const {
+    static const bool on = !(test_env("XBOX360_BLANK_BY_CPU") && test_env("XBOX360_BLANK_BY_CPU")[0] == '0');
+    return on && t < THREADS && blank_thread.load(std::memory_order_relaxed) == t && dec_local && gpu_thread && real_time;
+}
+
+u64 core::timeline_bound() const {
+    // XBOX360_CLOCK_PAST_FRAME=1 (a test switch): from the frame's end whoever is where, as before.
+    static const bool by_frame = test_env("XBOX360_CLOCK_PAST_FRAME") != nullptr;
+    const u64 frame_end = free_end.load(std::memory_order_acquire);
+    const u64 past = by_frame ? frame_end + CLOCK_PAST
+                   : frame_running.load(std::memory_order_acquire) ? ~0ull : std::max(frame_end, frame_left.load(std::memory_order_acquire)) + CLOCK_PAST;
+    return clock_runs_on && !free_hold.load(std::memory_order_acquire) ? past : frame_end;
+}
+
+u64 core::own_due(u32 t) {
+    const u64 dec = dec_counter(threads[t]);
+    if (!takes_blanks(t)) return dec;
+    const u64 due = xenos_gpu.display_due.load(std::memory_order_relaxed);
+    return due <= timeline_bound() ? std::min(dec, std::max<u64>(rt_counter_at(due), 1)) : dec;
+}
+
+void core::own_events(PPC::core &c) {
+    if (dec_local) c.check_live_dec();
+    if (!takes_blanks(c.regs.pir)) return;
+    const u64 due = xenos_gpu.display_due.load(std::memory_order_relaxed);
+    const u64 now = rt_machine_at(host_clock.counter());
+    if (due > timeline_bound() || now < due) {
+        own_looked[c.regs.pir & 7] = now;
+        return;
+    }
+    // XBOX360_VBLANK_LOG=1: one over 1 ms late, and where its thread was: its last look at the time, the guest's place, whether the
+    // guest holds interrupts off, and the last call of the emulator's own it made (native_call) with the time that took.
+    static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
+    const u64 sent = xenos_gpu.vblanks, looked = own_looked[c.regs.pir & 7];
+    own_looked[c.regs.pir & 7] = now;
+    (void)clock_display(true);
+    // (A display register's write asks for a look too, with nothing to send.)
+    if (const u64 at_blank = xenos_gpu.vblank_at; log && xenos_gpu.vblanks != sent && now > at_blank + CLOCK_PERIOD) {
+        const auto ms = [&](u64 at) { return (static_cast<double>(at) - static_cast<double>(at_blank)) / 3.2e6; };
+        char on_core[160];
+        on_host_core(on_core, sizeof on_core, static_cast<u32>(c.regs.pir), looked, now);
+        std::fprintf(stderr, "[late blank] frame %llu: %.2f ms late by its thread %u; its look before at %+.2f ms; guest pc %llx lr %llx, EE %d, HV %d; its last call %u from %+.2f to %+.2f; "
+                             "its last wait for the GPU ended at %+.2f; %s; the host's counter %llu to %llu\n", static_cast<unsigned long long>(frames), ms(now), static_cast<u32>(c.regs.pir), ms(looked),
+                     static_cast<unsigned long long>(c.regs.pc), static_cast<unsigned long long>(c.regs.lr), c.regs.msr & PPC::MSR_EE ? 1 : 0, c.regs.msr & PPC::MSR_HV ? 1 : 0,
+                     own_call[c.regs.pir & 7].what, ms(own_call[c.regs.pir & 7].from), ms(own_call[c.regs.pir & 7].to), ms(own_gpu_wait[c.regs.pir & 7]), on_core, static_cast<unsigned long long>(rt_counter_at(looked)),
+                     static_cast<unsigned long long>(rt_counter_at(now)));
+    }
+}
+
+void core::on_host_core(char *text, size_t size, u32 t, u64 from, u64 to) {
+    std::snprintf(text, size, "its time on a core is not known");
+    if (!host_clock.ran) return;
+    // (Waited for: the count is taken every 0.25 ms, and the stretch ends now.)
+    double ran = 0, seen = 0, waited = -1;
+    for (const u64 until = host_clock.counter() + host_clock.counter_hz / 2000; host_clock.counter() < until;) {}
+    if (host_clock.ran(worker_of(t), rt_counter_at(from), rt_counter_at(to), ran, seen, waited)) {
+        const int n = std::snprintf(text, size, "it ran %.2f ms of the %.2f around that on a core of the host", ran, seen);
+        if (waited >= 0 && n > 0 && static_cast<size_t>(n) < size) std::snprintf(text + n, size - static_cast<size_t>(n), ", and wanted one for %.2f without having it", waited);
+    }
+}
+
+// The vertical blank's handler in the guest, as it acknowledges the blank. Another thread that sends one on time makes it no earlier
+// for the game where the thread that takes it is not there.
+void core::note_blank_taken(u64 at) {
+    const u64 now = rt_machine_at(host_clock.counter());
+    late_taken.note(now > at ? now - at : 0, frames);
+    static const bool log = test_env("XBOX360_VBLANK_LOG") != nullptr;
+    const PPC::core *const c = tls_cpu;
+    if (!log || now <= at + CLOCK_PERIOD || !c) return;
+    char on_core[160];
+    on_host_core(on_core, sizeof on_core, static_cast<u32>(c->regs.pir), at, now);
+    std::fprintf(stderr, "[blank taken late] frame %llu: %.2f ms after its time, by thread %u; %s; the host's counter %llu to %llu\n", static_cast<unsigned long long>(frames),
+                 static_cast<double>(now - at) / 3.2e6, static_cast<u32>(c->regs.pir), on_core, static_cast<unsigned long long>(rt_counter_at(at)),
+                 static_cast<unsigned long long>(rt_counter_at(now)));
+}
+
 // The calling thread's own vCPU timer, for its decrementer (free running at EL1): its handler
 // arms the event pages, so native code leaves at its next block entry and the chunk loop takes it.
 void core::arm_dec(PPC::core &c, bool fired) {
@@ -37,11 +113,19 @@ void core::arm_dec(PPC::core &c, bool fired) {
     // first: a decrementer written mid-chunk (mtdec, often its longest count, 43 s) must not put
     // the timeline's off, or thread 0's chunk, which only a timer or a kick ends, runs on that long.
     if (c.regs.pir == 0 && !device_timeline) {
-        if (const u64 at = std::min(dec_counter(c), timeline_due ? timeline_due : ~u64{0}); at != ~0ull && (at != timer_at[0] || fired)) {
+        if (const u64 at = std::min(own_due(0), timeline_due ? timeline_due : ~u64{0}); at != ~0ull && (at != timer_at[0] || fired)) {
             host_clock.arm(at);
             timer_at[0] = at;
             dec_armed[0] = ~0ull;
         }
+        return;
+    }
+    if (takes_blanks(c.regs.pir)) { // (its timer is for two things: by when, not by the decrementer's count)
+        if (const u64 at = own_due(c.regs.pir); at != ~0ull && (at != timer_at[c.regs.pir] || fired)) {
+            host_clock.arm(at);
+            timer_at[c.regs.pir] = at;
+        }
+        dec_armed[c.regs.pir] = ~0ull;
         return;
     }
     u64 &armed = dec_armed[c.regs.pir];
@@ -68,7 +152,7 @@ void core::free_wait(u32 t, u64 until) {
     if (watch && !until && t && t < THREADS) until = host_clock.counter() + host_clock.counter_hz;
     // Its own decrementer's expiry ends the sleep too (rule 5).
     if (dec_local && t < THREADS && !free_hold.load(std::memory_order_relaxed)) {
-        if (const u64 d = dec_counter(threads[t]); d != ~0ull && (!until || d < until)) until = d;
+        if (const u64 d = own_due(t); d != ~0ull && (!until || d < until)) until = d;
     }
     if (!t) {
         free_until0.store(until, std::memory_order_relaxed);
@@ -141,7 +225,7 @@ void core::core_wait(u32 w, u64 until) {
     // eight of a game's, 2026-12-22).
     if (ba.rung.load(std::memory_order_seq_cst) || bb.rung.load(std::memory_order_seq_cst)) return;
     for (u32 t = a; t <= b; ++t) {
-        if (const u64 d = dec_counter(threads[t]); d != ~0ull && (!until || d < until)) until = d;
+        if (const u64 d = own_due(t); d != ~0ull && (!until || d < until)) until = d;
         if (park_until[t] && (!until || park_until[t] < until)) until = park_until[t];
     }
     const auto done = [&] {
@@ -165,7 +249,7 @@ void core::core_wait(u32 w, u64 until) {
     if (until && (yield_lax || park_lax) && g_cpu_workers.lax_sleep) {
         const u32 timed = yield_parked.load(std::memory_order_relaxed);
         for (u32 t = a; t <= b; ++t) lax = lax || (park_until[t] == until && ((timed >> t) & 1 ? yield_lax : park_lax));
-        for (u32 t = a; t <= b; ++t) lax = lax && dec_counter(threads[t]) > until;
+        for (u32 t = a; t <= b; ++t) lax = lax && own_due(t) > until;
     }
     ba.sleeping.store(1, std::memory_order_seq_cst);
     bb.sleeping.store(1, std::memory_order_seq_cst);
@@ -181,7 +265,7 @@ void core::core_wait(u32 w, u64 until) {
 
 void core::core_arm(u32 w, bool fired) {
     const auto [a, b] = turns_of(w);
-    u64 at = std::min(dec_counter(threads[a]), dec_counter(threads[b]));
+    u64 at = std::min(own_due(a), own_due(b));
     if (core_slice_end[w]) at = std::min(at, core_slice_end[w]);
     // The next look at whether a thread only waits (wait_look_at) is the running thread's alone: the other's is taken at its own
     // turn, and one in the idle loop, stopped or suspended takes none. Counted for both, a look past due set the timer in the

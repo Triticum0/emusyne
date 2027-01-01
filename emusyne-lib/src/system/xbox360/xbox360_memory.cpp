@@ -155,7 +155,7 @@ void core::give_way() {
     PPC::core *const c = tls_cpu;
     // A CPU's own access to RAM only: one that reached a device is part done (a disc's transfer, started by the store).
     if (off || kept_direction == 2 || !c || !c->abandonable || !c->mem.external_check || !(c->regs.msr & PPC::MSR_EE) || !free_running.load(std::memory_order_acquire)) return;
-    if (dec_local) c->check_live_dec();
+    own_events(*c);
     if (iic.deliverable(c->regs.pir) == IIC::VECTOR_NONE && !std::atomic_ref<bool>(c->dec_pending).load(std::memory_order_acquire)) return;
     // The interrupt's return address is the instruction itself.
     const u64 next = c->regs.pc, taken = c->interrupts_taken;
@@ -305,8 +305,10 @@ void core::settle_kept_now(u32 physical, u32 bytes) {
         core &m;
         u64 from;
         ~pause_note() {
-            if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS && m.host_clock.counter_hz)
+            if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS && m.host_clock.counter_hz) {
                 m.pause_from[c->regs.pir] = 0, m.pauses[c->regs.pir].note(m.mc_per_tick.floor(m.host_clock.counter() - from), m.frames);
+                m.own_gpu_wait[c->regs.pir & 7] = m.rt_machine_at(m.host_clock.counter());
+            }
         }
     } pause{*this, host_clock.counter()};
     if (const PPC::core *c = tls_cpu; c && c->regs.pir < THREADS) pause_from[c->regs.pir] = pause.from;
@@ -710,6 +712,12 @@ struct io_hist_timer {
         static std::mutex m;
         const std::lock_guard held(m);
         io_hist()[key] += t1 - t0;
+        // Each that held it for over half a millisecond, as it comes (the first 64).
+        static u32 said = 0;
+        if (t1 - t0 > emu_rdtsc_hz() / 2000 && said++ < 64)
+            std::fprintf(stderr, "[xbox360 io] a %s at %llx held the machine's lock for %.2f ms (thread %d, at %.3f s of the counter)\n", key & 1 ? "write" : "read",
+                         static_cast<unsigned long long>(key & ~1ull & ~(1ull << 61)), 1e3 * static_cast<double>(t1 - t0) / static_cast<double>(emu_rdtsc_hz()),
+                         core::tls_cpu ? static_cast<int>(core::tls_cpu->regs.pir) : -1, static_cast<double>(t1) / static_cast<double>(emu_rdtsc_hz()));
     }
 };
 

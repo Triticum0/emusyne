@@ -123,6 +123,11 @@ void core::disc_data_came() {
     if (!sata_paced(sata_dvd)) sata_move(sata_dvd);
 }
 
+// The hard disk's work that waited for the host is over (disk_work), as the disc's.
+void core::disk_work_came() {
+    if (sata_hdd.drive.take_late() && !sata_paced(sata_hdd)) sata_move(sata_hdd);
+}
+
 // Whether a port's transfer is held for its time (sata_delays), counted from the driver's start of it.
 bool core::sata_paced(SATA::port &port) {
     // XBOX360_SATA_DELAY_US=n (a test of timing; none by default): a transfer the driver starts moves,

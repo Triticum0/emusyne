@@ -260,6 +260,29 @@ bool core::attach_hard_disk_reader(const disc_reader &reader, std::shared_ptr<vo
     drive.write_at = &write_hdd;
     drive.flush_at = &flush_hdd;
     drive.io_context = this;
+    // XBOX360_DISK_THREAD=0: all of it where the command is given, as before 2027-01-01.
+    if (!(test_env("XBOX360_DISK_THREAD") && test_env("XBOX360_DISK_THREAD")[0] == '0')) {
+        disk_work.open({&read_hdd, &write_hdd, &flush_hdd},
+                       [](void *context) {
+                           auto *self = static_cast<core *>(context);
+                           self->disk_came.store(true, std::memory_order_release);
+                           self->free_wake(DEVICE);
+                       },
+                       this);
+        // On the fixed clock at once, so that a run is the same each time.
+        drive.start_at = [](void *context, u64 offset, u8 *out, u64 bytes) {
+            auto &m = *static_cast<core *>(context);
+            if (!m.free_running.load(std::memory_order_acquire) && m.disk_work.idle())
+                return (out ? read_hdd(context, offset, out, bytes) : flush_hdd(context)) ? DA_done : DA_failed;
+            return out ? m.disk_work.read(offset, bytes) : m.disk_work.flush();
+        };
+        drive.start_write_at = [](void *context, u64 offset, const u8 *in, u64 bytes) {
+            auto &m = *static_cast<core *>(context);
+            if (!m.free_running.load(std::memory_order_acquire) && m.disk_work.idle()) return write_hdd(context, offset, in, bytes) ? DA_done : DA_failed;
+            return m.disk_work.write(offset, in, bytes);
+        };
+        drive.take_at = [](void *context, u8 *out, u64 bytes) { return static_cast<core *>(context)->disk_work.take(out, bytes); };
+    }
     drive.identity_serial = SERIAL;
     drive.identity_firmware = FIRMWARE;
     drive.identity_model = MODEL;
@@ -304,6 +327,11 @@ u64 core::start_profile() {
 }
 
 void core::detach_hard_disk() {
+    disk_work.close();
+    disk_came.store(false, std::memory_order_relaxed);
+    sata_hdd.drive.start_at = nullptr;
+    sata_hdd.drive.take_at = nullptr;
+    sata_hdd.drive.start_write_at = nullptr;
     if (hdd_rd.flush && sata_hdd.drive.read_at) flush_hdd(this);
     sata_hdd.drive.read_at = nullptr;
     sata_hdd.drive.write_at = nullptr;
