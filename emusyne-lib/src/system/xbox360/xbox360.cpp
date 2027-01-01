@@ -973,8 +973,7 @@ bool core::graphics_interrupt(char *why, size_t why_size) {
         return true;
     }
     blank_vector.store(static_cast<u8>((route & 0x3f) << 2), std::memory_order_relaxed);
-    u64 none = 0;
-    blank_told.compare_exchange_strong(none, std::max<u64>(xenos_gpu.vblank_at, 1), std::memory_order_relaxed);
+    if (u64 none = 0; xenos_gpu.raising_blank) blank_told.compare_exchange_strong(none, std::max<u64>(xenos_gpu.vblank_at, 1), std::memory_order_relaxed);
     interrupt_wakes(iic.raise(static_cast<u8>((route & 0x3f) << 2), (route >> 8) & 0x3f));
     return true;
 }
