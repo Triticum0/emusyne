@@ -428,6 +428,8 @@ int main() {
         check(!p.steps[0].vfetch.scaled, "nor for whole numbers");
         scale(37, 0, 5);
         check(!p.steps[0].vfetch.scaled, "nor for floats");
+        fetches[at + 1] = (fetches[at + 1] & 0xffu) | (static_cast<u32>(-3) & 0x7fffff) << 8;
+        check(U::parse(fetches, false, p, why, sizeof why) && p.steps[0].vfetch.offset == static_cast<u32>(-3), "an offset before its element");
     }
     // A kill (kills_eq) parses in a pixel shader, and is refused in a vertex shader.
     scalar[9] = (35u << 26) | (0x0f << 16);
@@ -566,6 +568,20 @@ int main() {
         check(ran && vertices == VERTICES, "the copy shader runs for each vertex");
         check(written.size() == 1 && written[0].first == DST && written[0].second == 64 * VERTICES, "it writes one range, 64 bytes a vertex");
         check(std::memcmp(ram.data() + SRC, ram.data() + DST, 64 * VERTICES) == 0, "the copy is byte for byte");
+
+        // From before each element: by an index more and an offset 16 words back, the same.
+        {
+            U::program back = p;
+            for (auto &st : back.steps)
+                if (st.what == U::step::kind::vertex_fetch) st.vfetch.offset -= 16;
+            std::fill(ram.begin() + DST, ram.begin() + DST + 64 * VERTICES, u8{0});
+            r.vs = &back;
+            file[0x2102] = 1; // VGT_INDX_OFFSET
+            written.clear();
+            const bool moved = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+            check(moved && std::memcmp(ram.data() + SRC, ram.data() + DST + 64, 64 * (VERTICES - 1)) == 0, "offsets before their elements");
+            file[0x2102] = 0, r.vs = &p;
+        }
 
         // The same elements into the packed formats, and by swaps of more than an element: each byte where its word's swap puts it.
         for (u32 i = 0; i < 32 * VERTICES; ++i) ram[SRC + 2 * i] = 0, ram[SRC + 2 * i + 1] = static_cast<u8>(i * 5 % 37);

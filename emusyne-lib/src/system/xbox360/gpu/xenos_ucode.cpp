@@ -204,7 +204,6 @@ struct parser {
             }
             v.no_zero = ((d[1] >> 14) & 1) && v.is_signed && !v.integer && whole_numbers(v.format);
             v.scaled = v.exp_adjust || v.no_zero ? SCALED : 0;
-            if (static_cast<i32>(v.offset) < 0) return refuse("a vertex fetch's negative offset", at, d[2]);
             for (u8 c : v.dst_swizzle)
                 if (c == 6) return refuse("a vertex fetch's destination selector 6", at, d[1]);
         } else if (opcode == FETCH_TEXTURE || opcode == 17 || opcode == 18 || opcode == 19 || opcode == 25 || opcode == 26 ||

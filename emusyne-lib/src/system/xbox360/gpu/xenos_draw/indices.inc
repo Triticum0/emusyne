@@ -286,6 +286,7 @@ void fetch_indices(const UCODE::program &p, u64 met, std::vector<fetch_index> &k
             if (runs) {
                 const auto &f = st.vfetch;
                 if (!depth && f.src_reg < held.size()) mine = held[f.src_reg][f.src_component & 3];
+                if (static_cast<i32>(f.offset) < 0) mine = {}; // (from before its element: the slot whole)
                 const u32 count = fetch_components(f.format);
                 const bool whole = fetch_whole_numbers(f.format);
                 for (u32 c = 0; c < 4; ++c) {
