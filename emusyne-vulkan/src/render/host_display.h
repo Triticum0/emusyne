@@ -15,5 +15,6 @@ struct host_shown_display {
     u32 width{}, height{};
     u32 sixths{sixths_one};
     u32 usage{};
+    u64 due{};   // its scheduled time, steady-clock ns (0: none)
     u64 flips{}; // the game's flips up to the one this picture is of (0: not counted)
 };

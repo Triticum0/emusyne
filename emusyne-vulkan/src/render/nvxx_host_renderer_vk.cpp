@@ -1668,6 +1668,7 @@ bool NVxx_host_renderer::acquire_display(shown_display &shown, u64 due_by) {
     ++d.held;
     shown = {static_cast<u32>(chosen), d.sequence, d.image.generation, d.image.texture, d.image.memory_fd, d.image.memory_size,
              d.image.memory_type, d.image.device_uuid, d.image.width, d.image.height, d.image.sixths};
+    shown.due = displays[chosen].due;
     return true;
 }
 
