@@ -16,6 +16,7 @@
 #include <tuple>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -1998,6 +1999,17 @@ public:
     // copy into a target of its kind, on the render thread, and a scene's first picture has several such targets.
     // XBOX360_COPIES_AHEAD=0 (a test's): each at its first use.
     void copies_ahead();
+    // What the renderer itself converts and copies with: listed by the setup (own_compute), built by threads of their own from its end on
+    // (build_own), waited for before the machine's first job (wait_own). Built on the caller's thread one after another they had held the
+    // application's window for five seconds at the first start after an update, when the driver keeps none of them yet.
+    void own_compute(std::span<const u32> code, VkPipelineLayout with, VkPipeline &out);
+    void build_own();
+    void wait_own();
+    std::vector<std::function<bool()>> own_builds;
+    std::vector<std::thread> own_threads;
+    std::atomic<u32> own_next{}, own_built{}, own_total{};
+    std::atomic<bool> own_refused{}; // one could not be made: the first job says so, and the machine stops
+    std::chrono::steady_clock::time_point own_from;
     [[nodiscard]] bool takes_disc_programs() const { return pack && wants_programs(); }
     // A disc of as many bytes was read through at an earlier start, and what it held is in the driver's saved caches.
     [[nodiscard]] bool disc_was_read(u64 bytes) const;

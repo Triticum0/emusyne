@@ -59,7 +59,7 @@ void xenos_renderer::copies_ahead() {
     copy_pipelines_late = copy_pipelines_late_ns = 0;
     copies_made_ahead = true;
     job_now.copies = job_now.copies_ns = 0;
-    std::fprintf(stderr, "[xenos] the %u pipelines that copy between targets built in %.0f ms, before the machine starts\n", made,
+    std::fprintf(stderr, "[xenos] the %u pipelines that copy between targets built in %.0f ms\n", made,
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 

@@ -804,6 +804,8 @@ void xenos_renderer::wait_interp() {
 }
 
 xenos_shader_progress xenos_renderer::shader_progress() const {
+    // (First its own, a second or two after an update: no game runs without them.)
+    if (const u32 all = own_total.load(std::memory_order_acquire), made = own_built.load(std::memory_order_acquire); made < all) return {false, made, all, true};
     if (!pack) return {};
     const std::lock_guard held(pack->lock);
     if (pack->parts_left) return {true, pack->part_bytes_done, pack->part_bytes};
