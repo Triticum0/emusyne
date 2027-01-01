@@ -30,9 +30,46 @@ u32 line_at(XBOX360::GPU::core &g, u64 now) {
     return std::byteswap(v);
 }
 
+// The frames followed to a host display's (core::follow): every frame has one vertical blank, each as far from the last as its frame is
+// long, while the length is trimmed to and fro; the mode's own length comes back.
+void follow_tests() {
+    XBOX360::GPU::core g;
+    g.reset();
+    check(g.write(0x6010, std::byteswap(749u), why, sizeof why) && g.write(0x6014, std::byteswap(25u << 16 | 745u), why, sizeof why), "720p: 750 lines, 25 to 744 active");
+    constexpr u64 OWN = XBOX360::GPU::core::NTSC_FRAME_NUM / XBOX360::GPU::core::NTSC_FRAME_DEN, HOST = 53'333'333;
+    u64 start = g.frame_end_after(0), last = 0, now = 0;
+    bool one_each = true, spaced = true, told = true;
+    const auto run = [&](u64 to) { // the clock's thread: at each event's time, and a little after
+        while (g.display_due.load() <= to) {
+            now = std::max(now, g.display_due.load()) + 700;
+            check(g.display_events(now, why, sizeof why), "the display's events");
+        }
+    };
+    run(start);
+    u64 length = OWN;
+    for (u32 n = 0; n < 400; ++n) {
+        const u64 before = g.vblanks, asked = n < 300 ? HOST + (n % 7) * 50'000 - 150'000 : 0;
+        g.follow(start, asked, HOST);
+        const u64 end = g.frame_end_after(start), was = last;
+        told &= g.frame_period.load() == (asked ? HOST << 16 | 1 : XBOX360::GPU::core::NTSC_FRAME_NUM << 16 | XBOX360::GPU::core::NTSC_FRAME_DEN);
+        run(end);
+        one_each &= g.vblanks == before + 1 && g.vblanks_merged == 0;
+        last = g.vblank_at;
+        const u64 next = end - start;
+        if (n > 1) spaced &= last - was >= std::min(length, next) - 2 && last - was <= std::max(length, next) + 2;
+        if (asked) spaced &= next == asked;
+        length = next, start = end;
+    }
+    check(one_each, "one vertical blank a frame, none twice and none lost");
+    check(spaced, "each a frame's length after the last");
+    check(told, "the frontend is told the length without the trims");
+    check(length >= OWN && length <= OWN + 1, "the mode's own length again");
+}
+
 } // namespace
 
 int main() {
+    follow_tests();
     XBOX360::GPU::core g;
     g.reset();
 

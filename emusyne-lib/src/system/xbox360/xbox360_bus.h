@@ -225,6 +225,13 @@ struct core final : jsm_system {
     flip_catcher catcher;
     std::mutex catcher_lock;
     std::atomic<bool> display_follows{false};
+    // The host display's refresh, as the original Xbox takes it (XBOX::core::take_display_sync, hold_vblank_phase): its period, and a
+    // time on the host's steady clock at which a vertical blank is to fall. In real time each of the console's frames is as long as
+    // one of the display's where the two are within 1%, and its vertical blanks are brought to that phase, a sixteenth of what is
+    // missing a frame, 1/128 of a frame at most. 0: the mode's own rate.
+    std::atomic<u64> display_sync_period_ns{0}, display_sync_phase_ns{0};
+    u64 followed_length{}; // machine cycles a frame, without the trims; 0: not followed
+    void follow_display(u64 frame_start);
     [[nodiscard]] u64 steady_at(u64 machine) const; // a machine time on the host's steady clock, ns
     // Flips by when they came: before their field's soft deadline, in the vertical blank's first 0.2 ms or later in it, or
     // after it (before the hard one), how late the latest: a vertical blank's handler that runs late shows here.
