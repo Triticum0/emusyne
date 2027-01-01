@@ -747,8 +747,8 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                 const bool volume3d = volume && tiled && texel_log2 == 2 && !X::texture_compressed(tf) && pitch == 32 && width <= 32 && height <= 32;
                 const bool float_vector = X::texture_float_vector(tf), normalised16 = X::texture_normalised16(tf),
                            packed10 = X::texture_packed_word(tf) && !ten;
-                const VkFormat host = ten ? PACKED10_FORMAT : words16 ? words16 : X::texture_as16(tf) ? as16_format() : tf == X::TF_16 ? VK_FORMAT_R32_SFLOAT : tf == X::TF_16_16 ? VK_FORMAT_R32G32_SFLOAT
-                                      : tf == X::TF_16_16_16_16 || packed10 ? VK_FORMAT_R32G32B32A32_SFLOAT
+                const VkFormat host = ten ? PACKED10_FORMAT : words16 ? words16 : X::texture_as16(tf) ? as16_format() : tf == X::TF_16 || tf == X::TF_32 ? VK_FORMAT_R32_SFLOAT : tf == X::TF_16_16 || tf == X::TF_32_32 ? VK_FORMAT_R32G32_SFLOAT
+                                      : tf == X::TF_16_16_16_16 || tf == X::TF_32_32_32_32 || packed10 ? VK_FORMAT_R32G32B32A32_SFLOAT
                                       : X::texture_half_single(tf)     ? VK_FORMAT_R32_SFLOAT
                                       : tf == X::TF_16_16_FLOAT || tf == X::TF_16_16_EXPAND ? VK_FORMAT_R16G16_SFLOAT
                                       : tf == X::TF_16_16_16_16_FLOAT || tf == X::TF_16_16_16_16_EXPAND ? VK_FORMAT_R16G16B16A16_SFLOAT
@@ -1065,8 +1065,8 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             const VkFormat unpacked = ten ? PACKED10_FORMAT : words16 ? words16
                                   : tf == X::TF_8 ? (signed_bytes ? VK_FORMAT_R8_SNORM : VK_FORMAT_R8_UNORM)
                                   : tf == X::TF_8_8 ? (signed_bytes ? VK_FORMAT_R8G8_SNORM : VK_FORMAT_R8G8_UNORM)
-                                  : X::texture_as16(tf) ? as16_format() : tf == X::TF_16 ? VK_FORMAT_R32_SFLOAT : tf == X::TF_16_16 ? VK_FORMAT_R32G32_SFLOAT
-                                  : tf == X::TF_16_16_16_16 || packed10 ? VK_FORMAT_R32G32B32A32_SFLOAT
+                                  : X::texture_as16(tf) ? as16_format() : tf == X::TF_16 || tf == X::TF_32 ? VK_FORMAT_R32_SFLOAT : tf == X::TF_16_16 || tf == X::TF_32_32 ? VK_FORMAT_R32G32_SFLOAT
+                                  : tf == X::TF_16_16_16_16 || tf == X::TF_32_32_32_32 || packed10 ? VK_FORMAT_R32G32B32A32_SFLOAT
                                   : X::texture_half_single(tf)     ? VK_FORMAT_R32_SFLOAT
                                   : tf == X::TF_16_16_FLOAT || tf == X::TF_16_16_EXPAND ? VK_FORMAT_R16G16_SFLOAT
                                   : tf == X::TF_16_16_16_16_FLOAT || tf == X::TF_16_16_16_16_EXPAND ? VK_FORMAT_R16G16B16A16_SFLOAT
@@ -1195,6 +1195,8 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                                                  : static_cast<float>(v) / 65535.0f;
                         texels[size_t{y} * width + x] = n * scale;
                     }
+            } else if (X::texture_normalised32(tf)) {
+                X::decode_number32(tf, data, size, pitch, width, height, endian, tiled, (f[0] >> 2) & 0xff, f[3] & 1, decode_scale(f), reinterpret_cast<float *>(dst));
             } else if (normalised16 && !words16) {
                 // Each 16-bit component (x the low half of the first word after the swap) by its sign
                 // (unsigned, signed, biased; gamma read as unsigned), times 2^(the exponent adjust).

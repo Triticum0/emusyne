@@ -10,7 +10,7 @@ constexpr bool format_in(u32 format) { return ((u64{1} << FORMATS) | ...) >> (fo
 // Whether the texels are decoded with their signs already, or carry a sign and value of their own; and the first with their exponent
 // adjust too, but for those that stay as they are (X::texture_ten_words, texture_sixteen_words). (Signed bytes are texels of a
 // signed format, the exponent adjust the shader's: X::texture_signed_bytes.)
-bool fetch_decoded(u32 format) { return format_in<24, 25, 26, 7, 54, 16, 17, 55, 56>(format); }
+bool fetch_decoded(u32 format) { return format_in<24, 25, 26, 33, 34, 35, 7, 54, 16, 17, 55, 56>(format); }
 
 bool fetch_float(u32 format) { return format_in<22, 23, 27, 28, 29, 30, 31, 32, 36, 37, 38>(format); }
 

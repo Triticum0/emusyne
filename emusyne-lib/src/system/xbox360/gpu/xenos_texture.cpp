@@ -210,11 +210,31 @@ void decode_packed16(u32 format, const u8 *bytes, size_t size, u32 pitch, u32 wi
             if ((at & ~size_t{3}) + 4 <= size) std::memcpy(&word, bytes + (at & ~size_t{3}), 4);
             const u32 v = (swap_word(word, endian) >> (8 * (at & 2))) & 0xffff;
             u32 r, g, b, a;
-            if (format == TF_4_4_4_4) r = widen(v & 15, 4), g = widen((v >> 4) & 15, 4), b = widen((v >> 8) & 15, 4), a = widen(v >> 12, 4);
+            if (texture_422(format)) {
+                const u32 both = swap_word(word, endian), luma = format == TF_CR_Y1_CB_Y0 ? 0 : 8; // (its chroma in the other byte of each half)
+                r = (both >> (24 - luma)) & 0xff, g = (v >> luma) & 0xff, a = b = (both >> (8 - luma)) & 0xff;
+            } else if (format == TF_4_4_4_4) r = widen(v & 15, 4), g = widen((v >> 4) & 15, 4), b = widen((v >> 8) & 15, 4), a = widen(v >> 12, 4);
             else if (format == TF_1_5_5_5) r = widen(v & 31, 5), g = widen((v >> 5) & 31, 5), b = widen((v >> 10) & 31, 5), a = widen(v >> 15, 1);
             else if (format == TF_5_6_5) r = widen(v & 31, 5), g = widen((v >> 5) & 63, 6), b = widen(v >> 11, 5), a = b;
             else r = widen(v & 31, 5), g = widen((v >> 5) & 31, 5), b = widen(v >> 10, 6), a = b;
             out[size_t{y} * width + x] = r | g << 8 | b << 16 | a << 24;
+        }
+}
+
+void decode_number32(u32 format, const u8 *bytes, size_t size, u32 pitch, u32 width, u32 height, u32 endian, bool tiled, u32 signs, bool integer, float scale, float *out) {
+    const u32 log2 = texel_bytes_log2(format), count = 1u << (log2 - 2);
+    for (u32 y = 0; y < height; ++y)
+        for (u32 x = 0; x < width; ++x) {
+            const size_t at = size_t{tiled ? tiled_offset_2d(x, y, pitch, log2) : y * pitch + x} << log2;
+            for (u32 k = 0; k < count; ++k) {
+                u32 v = 0;
+                if (at + 4 * k + 4 <= size) std::memcpy(&v, bytes + at + 4 * k, 4);
+                v = swap_word(v, endian);
+                const u32 sign = (signs >> (2 * k)) & 3;
+                const double u = v, s = static_cast<i32>(v);
+                const double n = integer ? (sign == 1 ? s : u) : sign == 1 ? std::max(-1.0, s / 2147483647.0) : sign == 2 ? u / 4294967295.0 * 2.0 - 1.0 : u / 4294967295.0;
+                out[(size_t{y} * width + x) * count + k] = static_cast<float>(n * scale);
+            }
         }
 }
 
