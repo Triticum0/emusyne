@@ -346,17 +346,32 @@ struct machine {
     struct texture_layout {
         u32 address, pitch, width, height, format, endian, log2;
         bool tiled;
+        u32 at_x{}, at_y{};  // where it lies in its packed mip tail
+        u32 signs{};         // each component's sign, two bits each
+        bool whole{}, signed_bytes{};
     };
     static bool texture_supported(u32 format) {
         return format == TF_8 || format == TF_8_8 || format == TF_8_8_8_8 || format == TF_32_FLOAT || format == TF_32_32_FLOAT ||
-               format == TF_32_32_32_32_FLOAT || format == TF_16_FLOAT || format == TF_16_16_FLOAT || format == TF_16_16_16_16_FLOAT;
+               format == TF_32_32_32_32_FLOAT || format == TF_16_FLOAT || format == TF_16_16_FLOAT || format == TF_16_16_16_16_FLOAT ||
+               texture_normalised(format) || texture_packed16(format) || texture_depth(format) || texture_compressed(format);
+    }
+    // Each of the format's four components, of those a texel has (the renderer's fetch_channels).
+    static vec spread(u32 format, const vec &s) {
+        switch (format) {
+            case TF_8: case TF_16: case TF_32: case TF_16_FLOAT: case TF_32_FLOAT: case TF_24_8: case TF_24_8_FLOAT: case TF_DXT3A: case TF_DXT5A:
+                return {s[0], s[0], s[0], s[0]};
+            case TF_8_8: case TF_16_16: case TF_32_32: case TF_16_16_FLOAT: case TF_32_32_FLOAT: case TF_DXN: case TF_CTX1: return {s[0], s[1], s[1], s[1]};
+            case TF_5_6_5: case TF_6_5_5: case TF_10_11_11: case TF_11_11_10: case TF_10_11_11_AS_16_16_16_16: case TF_11_11_10_AS_16_16_16_16:
+                return {s[0], s[1], s[2], s[2]};
+            default: return s;
+        }
     }
     bool texture_of(u32 slot, texture_layout &t) const {
         const u32 *c = r.file + 0x4800 + 6 * slot;
         if ((c[0] & 3) != 2) return fail(why, why_size, "a memory export shader's texture fetch constant not of the texture type", c[0]);
         if (((c[5] >> 9) & 3) != 1 || ((c[1] >> 10) & 1))
             return fail(why, why_size, "a memory export shader's texture fetch of other than a 2D texture", c[5]);
-        t.format = c[1] & 0x3f;
+        t.format = texture_plain_format(c[1] & 0x3f);
         if (!texture_supported(t.format)) return fail(why, why_size, "a memory export shader's texture fetch format", t.format);
         t.address = c[1] & ~0xfffu;
         t.endian = (c[1] >> 6) & 3;
@@ -364,15 +379,38 @@ struct machine {
         t.width = (c[2] & 0x1fff) + 1;
         t.height = ((c[2] >> 13) & 0x1fff) + 1;
         t.tiled = c[0] >> 31;
-        t.log2 = texel_bytes_log2(t.format);
+        t.log2 = texture_compressed(t.format) ? block_bytes_log2(t.format) : texel_bytes_log2(t.format);
+        t.signs = (c[0] >> 2) & 0xff, t.whole = c[3] & 1, t.signed_bytes = texture_signed_bytes(c);
         if (!t.pitch || t.width > t.pitch) return fail(why, why_size, "a memory export shader's texture wider than its pitch", c[0]);
-        u32 bx = 0, by = 0;
-        if (((c[5] >> 11) & 1) && packed_place(t.width, t.height, 0, 1, bx, by))
-            return fail(why, why_size, "a memory export shader's texture in a packed mip tail", c[5]);
+        if ((c[5] >> 11) & 1) packed_place(t.width, t.height, 0, texture_compressed(t.format) ? 4 : 1, t.at_x, t.at_y);
         return true;
+    }
+    // Depth's 20 bits of fraction under 4 of exponent (24:8's floats) as a float (Xenia's documentation; xenos_texel.glsl's).
+    static float from_20e4(u32 v) {
+        const u32 e = (v >> 20) & 15, m = v & 0xfffff;
+        return e ? std::ldexp(1.0f + static_cast<float>(m) / 1048576.0f, static_cast<int>(e) - 15) : std::ldexp(static_cast<float>(m), -34);
+    }
+    // A component of so many bits by its sign and the constant's number format, as the renderer decodes it.
+    static float component(u32 v, u32 bits, u32 k, const texture_layout &t) {
+        const u32 sign = (t.signs >> (2 * k)) & 3;
+        const double u = v, s = static_cast<i32>(v << (32 - bits)) >> (32 - bits), most = static_cast<double>((u64{1} << bits) - 1), half = static_cast<double>((u64{1} << (bits - 1)) - 1);
+        return static_cast<float>(t.whole ? (sign == 1 ? s : u) : sign == 1 ? std::max(-1.0, s / half) : sign == 2 ? u / most * 2.0 - 1.0 : u / most);
+    }
+    // A compressed texture's: its block decoded, whole.
+    vec block_texel(const texture_layout &t, u32 x, u32 y) const {
+        const u32 element = t.tiled ? tiled_offset_2d(x / 4, y / 4, t.pitch / 4, t.log2) : y / 4 * (t.pitch / 4) + x / 4, bytes = 1u << t.log2;
+        const u64 at = (u64{t.address} + (u64{element} << t.log2)) & RAM_MASK;
+        std::array<u8, 16> block{};
+        if (at + bytes <= r.ram_size) about_to_read(at), std::memcpy(block.data(), r.ram + at, bytes);
+        std::array<u32, 16> texels{};
+        decode_compressed(t.format, block.data(), bytes, 32, 4, 4, t.endian, false, texels.data(), t.signed_bytes);
+        const u32 v = texels[y % 4 * 4 + x % 4];
+        return {(v & 0xff) / 255.0f, ((v >> 8) & 0xff) / 255.0f, ((v >> 16) & 0xff) / 255.0f, (v >> 24) / 255.0f};
     }
     // The texel at (x, y) inside the texture, its components as the host image holds them (0-1 or floats).
     vec texel(const texture_layout &t, u32 x, u32 y) const {
+        x += t.at_x, y += t.at_y;
+        if (texture_compressed(t.format)) return block_texel(t, x, y);
         const u32 element = t.tiled ? tiled_offset_2d(x, y, t.pitch, t.log2) : y * t.pitch + x;
         const u64 at = (u64{t.address} + (u64{element} << t.log2)) & RAM_MASK;
         const auto word = [&](u64 a) {
@@ -394,6 +432,31 @@ struct machine {
             }
             case TF_32_FLOAT: return {as_float(w0), 0.0f, 0.0f, 1.0f};
             case TF_32_32_FLOAT: return {as_float(w0), as_float(word(at + 4)), 0.0f, 1.0f};
+            case TF_24_8: return {static_cast<float>(w0 >> 8) / 16777215.0f, 0.0f, 0.0f, 1.0f};
+            case TF_24_8_FLOAT: return {from_20e4(w0 >> 8), 0.0f, 0.0f, 1.0f};
+            case TF_1_5_5_5: case TF_5_6_5: case TF_6_5_5: case TF_4_4_4_4: case TF_CR_Y1_CB_Y0: case TF_Y1_CR_Y0_CB: {
+                // (Its word, two texels: both, the one asked for taken.)
+                u32 both[2];
+                decode_packed16(t.format, reinterpret_cast<const u8 *>(&w0), 4, 32, 2, 1, 0, false, both);
+                const u32 v = both[(at >> 1) & 1];
+                return {(v & 0xff) / 255.0f, ((v >> 8) & 0xff) / 255.0f, ((v >> 16) & 0xff) / 255.0f, (v >> 24) / 255.0f};
+            }
+            case TF_16: return {component((w0 >> shift) & 0xffff, 16, 0, t), 0.0f, 0.0f, 1.0f};
+            case TF_16_16: return {component(w0 & 0xffff, 16, 0, t), component(w0 >> 16, 16, 1, t), 0.0f, 1.0f};
+            case TF_16_16_16_16: {
+                const u32 w1 = word(at + 4);
+                return {component(w0 & 0xffff, 16, 0, t), component(w0 >> 16, 16, 1, t), component(w1 & 0xffff, 16, 2, t), component(w1 >> 16, 16, 3, t)};
+            }
+            case TF_32: return {component(w0, 32, 0, t), 0.0f, 0.0f, 1.0f};
+            case TF_32_32: return {component(w0, 32, 0, t), component(word(at + 4), 32, 1, t), 0.0f, 1.0f};
+            case TF_32_32_32_32:
+                return {component(w0, 32, 0, t), component(word(at + 4), 32, 1, t), component(word(at + 8), 32, 2, t), component(word(at + 12), 32, 3, t)};
+            case TF_2_10_10_10: case TF_2_10_10_10_AS_16_16_16_16: case TF_10_11_11: case TF_11_11_10: case TF_10_11_11_AS_16_16_16_16: case TF_11_11_10_AS_16_16_16_16: {
+                vec v{0.0f, 0.0f, 0.0f, 1.0f};
+                for (u32 k = 0, from = 0; k < 4; ++k)
+                    if (const u32 bits = packed_word_bits(t.format, k)) v[k] = component((w0 >> from) & ((1u << bits) - 1), bits, k, t), from += bits;
+                return v;
+            }
             default: return {as_float(w0), as_float(word(at + 4)), as_float(word(at + 8)), as_float(word(at + 12))};
         }
     }
@@ -453,13 +516,12 @@ struct machine {
             for (u32 i = 0; i < 4; ++i) s[i] = (a[i] * (1 - fx) + b[i] * fx) * (1 - fy) + (cc[i] * (1 - fx) + d[i] * fx) * fy;
         }
         // The format's missing components (xenos_format_channels), then its signs and exponent adjust.
-        if (t.format == TF_8 || t.format == TF_16_FLOAT || t.format == TF_32_FLOAT) s = {s[0], s[0], s[0], s[0]};
-        else if (t.format == TF_8_8 || t.format == TF_16_16_FLOAT || t.format == TF_32_32_FLOAT) s = {s[0], s[1], s[1], s[1]};
+        s = spread(t.format, s);
         const i32 adjust = static_cast<i32>(c[3] << 13) >> 26;
         const float scale = std::ldexp(1.0f, adjust);
         const u32 signs = (c[0] >> 2) & 0xff;
         const bool integer = c[3] & 1;
-        if (!signed_texels && (t.format == TF_8 || t.format == TF_8_8 || t.format == TF_8_8_8_8)) {
+        if (!signed_texels && (t.format == TF_8 || t.format == TF_8_8 || t.format == TF_8_8_8_8 || texture_packed16(t.format) || texture_compressed(t.format))) {
             for (u32 i = 0; i < 4; ++i) {
                 const u32 m = (signs >> (2 * i)) & 3;
                 const float byte = std::floor(s[i] * 255.0f + 0.5f);
