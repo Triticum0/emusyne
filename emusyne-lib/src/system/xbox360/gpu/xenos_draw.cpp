@@ -210,14 +210,6 @@ bool capture_draw(const u8 *ram, u64 ram_size, render_command &out, bool &record
         recorded = false;
         return true;
     }
-    // A tessellated draw (VGT_OUTPUT_PATH_CNTL 0x2284's path_select 1, line, triangle or quad patches
-    // 0x10-0x12; Halo 3's water, by Xenia's notes): tessellation is not modelled. Not drawn, loudly,
-    // the game going on without it.
-    if ((out.reg(CTX::VGT_OUTPUT_PATH_CNTL) & 3) == 1 && (out.initiator & 0x3f) >= 0x10 && (out.initiator & 0x3f) <= 0x12) {
-        report_unmodelled("xenos draw", "a tessellated draw (patches): not drawn (tessellation is not modelled)", out.initiator & 0x3f);
-        recorded = false;
-        return true;
-    }
     out.what = render_command::kind::draw; // color_targets reads it
     if (color_mask & 0xfff0) report_unmodelled("xenos draw", "drawing to render targets 1-3: each its own image, by its RB_COLORn_INFO, blend and mask");
     // Alpha to mask (RB_COLORCONTROL bit 4): the host's alpha to coverage on colour 0's alpha; its
@@ -616,7 +608,7 @@ bool capture(const u32 *file, const u8 *ram, u64 ram_size, const std::shared_ptr
                 const std::span<const u8> in(ram + at, bytes);
                 const u32 first = index_at(in, 0, out.index_32, out.index_endian);
                 for (u32 i = 1; i < initiator >> 16; ++i)
-                    if (index_at(in, i, out.index_32, out.index_endian) != first + i) return fail(why, why_size, "an indexed rectangle list, its indices not in order", initiator);
+                    if (index_at(in, i, out.index_32, out.index_endian) != first + i) return loose_rectangles = true, fail(why, why_size, "an indexed rectangle list, its indices not in order", initiator);
                 report_unmodelled("xenos draw", "an indexed rectangle list, its indices in order: drawn without them");
                 note_read(at, bytes);
                 out.reg_of(CTX::VGT_INDX_OFFSET) += first;
@@ -647,9 +639,12 @@ bool capture(const u32 *file, const u8 *ram, u64 ram_size, const std::shared_ptr
             } else if (!copy_memory(ram, ram_size, at, bytes, out, out.indices, "an index buffer", why, why_size))
                 return false;
         }
-        if ((initiator & 0x3f) == 12) [[unlikely]] {
-            report_unmodelled("xenos draw", "a line loop: a line strip that ends where it began");
-            if (!close_line_loop(out, why, why_size)) return false;
+        if ((initiator & 0x3f) == 12) [[unlikely]] { // (a line loop, or the command processor's for a tessellated draw's part)
+            if (patches_part) take_patches(out);
+            else {
+                report_unmodelled("xenos draw", "a line loop: a line strip that ends where it began");
+                if (!close_line_loop(out, why, why_size)) return false;
+            }
         }
         const part_timer timed{out.capture_parts[6]};
         return capture_draw(ram, ram_size, out, recorded, why, why_size);

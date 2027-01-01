@@ -62,4 +62,33 @@ bool close_line_loop(render_command &out, char *why, size_t why_size) {
     out.initiator = static_cast<u32>(made.size()) << 16 | (out.initiator & 0xffc0) | 3;
     return true;
 }
+
+const patches_draw *patches_part = nullptr;
+bool loose_rectangles = false;
+
+// A tessellated draw's part (xenos_cp/patches.inc): its points and its triangles' indices, which are in no guest memory.
+void take_patches(render_command &out) {
+    const auto give = [&](const void *from, size_t bytes) {
+        memory_copy &m = out.memory.emplace_back();
+        m.address = ~0u;
+        m.bytes.resize(bytes);
+        std::memcpy(m.bytes.data(), from, bytes);
+        return static_cast<i32>(out.memory.size() - 1);
+    };
+    const patches_draw &d = *patches_part;
+    out.vertices[d.slot] = give(d.points.data(), 4 * d.points.size());
+    out.fetch[2 * d.slot] = MADE_STREAM, out.fetch[2 * d.slot + 1] = static_cast<u32>(d.points.size()) << 2; // (words as the host's: no swap)
+    u32 count = static_cast<u32>(d.points.size()) / d.point_words;
+    if (!d.corners.empty()) {
+        out.indices = give(d.corners.data(), 4 * d.corners.size());
+        out.index_32 = true;
+        out.index_endian = 0;
+        count = static_cast<u32>(d.corners.size());
+    }
+    out.reg_of(CTX::VGT_INDX_OFFSET) = 0;
+    out.initiator = count << 16 | (out.initiator & 0xffc0) | d.as;
+}
 } // namespace
+
+void draw_as_patches(const patches_draw *part) { patches_part = part; }
+bool rectangles_in_no_order() { return std::exchange(loose_rectangles, false); }

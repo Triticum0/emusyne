@@ -557,6 +557,11 @@ private:
     // resolves into RAM (a resolve's, before the CP goes on: the fixed clock's order).
     bool hand_over(bool settle, char *why, size_t why_size);
     bool draw_packet(u32 initiator, u32 dma_base, u32 dma_size, char *why, size_t why_size);
+    [[nodiscard]] bool unused_stream(u32 &slot) const;
+    bool draw_rectangles(u32 initiator, u32 dma_base, u32 dma_size, char *why, size_t why_size);
+    bool here_for_cpu(u32 at, u32 bytes, const char *reason, char *why, size_t why_size);
+    // A draw packet whose path is the tessellator's: its patches as triangles (xenos_cp/patches.inc).
+    bool draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, size_t why_size);
 
     [[nodiscard]] bool halted() const { return me_cntl & REG::ME_CNTL_HALT; }
     [[nodiscard]] u32 ring_dwords() const { return (8u << (rb_cntl & REG::CNTL_BUFSZ)) / 4; }
