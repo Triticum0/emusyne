@@ -565,6 +565,29 @@ int main() {
         check(ran && vertices == VERTICES, "the copy shader runs for each vertex");
         check(written.size() == 1 && written[0].first == DST && written[0].second == 64 * VERTICES, "it writes one range, 64 bytes a vertex");
         check(std::memcmp(ram.data() + SRC, ram.data() + DST, 64 * VERTICES) == 0, "the copy is byte for byte");
+
+        // The same elements into the packed formats, and by swaps of more than an element: each byte where its word's swap puts it.
+        for (u32 i = 0; i < 32 * VERTICES; ++i) ram[SRC + 2 * i] = 0, ram[SRC + 2 * i + 1] = static_cast<u8>(i * 5 % 37);
+        struct packed { u32 format; std::array<u32, 4> bits; };
+        for (const packed &f : {packed{2, {8, 0, 0, 0}}, {3, {5, 5, 5, 1}}, {4, {5, 6, 5, 0}}, {5, {5, 5, 6, 0}}, {10, {8, 8, 0, 0}}, {15, {4, 4, 4, 4}}, {16, {11, 11, 10, 0}},
+                                {17, {10, 11, 11, 0}}, {24, {16, 0, 0, 0}}, {55, {11, 11, 10, 0}}})
+            for (u32 endian = 0; endian < 4; ++endian) {
+                std::fill(ram.begin() + DST, ram.begin() + DST + 64 * VERTICES + 16, u8{0xaa});
+                file[0x4000 + 4 * 5 + 2] = 0x4b000000u | (2u << 16) | (f.format << 8) | endian;
+                written.clear();
+                const u32 size = (f.bits[0] + f.bits[1] + f.bits[2] + f.bits[3]) / 8, places = endian == 1 ? 1 : endian == 2 ? 3 : endian == 3 ? 2 : 0;
+                bool right = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+                if (!right) std::printf("  (%s)\n", why);
+                std::vector<u8> expected(64 * VERTICES + 16, u8{0xaa});
+                for (u32 e = 0; e < 8 * VERTICES; ++e) {
+                    u32 d = 0;
+                    for (u32 k = 0, at = 0; k < 4 && f.bits[k]; at += f.bits[k++]) d |= std::min<u32>(ram[SRC + 8 * e + 2 * k + 1], (1u << f.bits[k]) - 1) << at;
+                    for (u32 k = 0; k < size; ++k) expected[(size * e + k) ^ places] = static_cast<u8>(d >> (8 * k));
+                }
+                char what[96];
+                std::snprintf(what, sizeof what, "exports of format %u, endian %u", f.format, endian);
+                check(right && std::equal(expected.begin(), expected.end(), ram.begin() + DST), what);
+            }
     }
 
     // A memory export's loops (Rise of the Tomb Raider's ambient light, on 17559: a compute pass that blends

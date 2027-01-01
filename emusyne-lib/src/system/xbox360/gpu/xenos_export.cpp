@@ -18,6 +18,7 @@
 #include "helpers/test_env.h"
 #include "xenos_draw.h"
 #include "xenos_dump.h"
+#include "xenos_resolve_texel.h"
 #include "xenos_texture.h"
 #include "xenos_tiling.h"
 
@@ -553,15 +554,32 @@ struct machine {
             case 36: d[0] = bits_of(v[0]), size = 4; break;
             case 37: d[0] = bits_of(v[0]), d[1] = bits_of(v[1]), size = 8; break;
             case 38: for (u32 i = 0; i < 4; ++i) d[i] = bits_of(v[i]); size = 16; break;
-            default: return fail(why, why_size, "a memory export's format", format);
+            default: { // the other formats of up to 32 bits: their fields from bit 0 up, x first, as a resolve's
+                const resolve_fields f = resolve_fields_of(format);
+                if (!f.size() || f.size() > 32 || f.floats) return fail(why, why_size, "a memory export's format", format);
+                if (r.trial) return fail(why, why_size, "a memory export's format the GPU's path has not", format);
+                for (u32 i = 0, at = 0; i < 4 && f.bits[i]; at += f.bits[i++]) {
+                    if (!fixed(v[i], f.bits[i], number, c[i])) return false;
+                    d[0] |= c[i] << at;
+                }
+                size = f.size() / 8;
+                report_unmodelled("Xenos memory export", "an element in a packed format, its fields as a resolve's (no game seen with one)", format);
+            }
         }
         // The endian swap: within each word (8 in 16, 8 in 32, 16 in 32), or 8 in 64 and 8 in 128
         // (each word's bytes and the words' order).
         std::array<u8, 16> bytes{};
+        u32 moved = 0; // where the swap of its word puts an element smaller than the word, against its own place
         if (size < 4) {
-            if (endian > 1 || (endian == 1 && size == 1)) return fail(why, why_size, "a memory export's endian swap of a sub-word element", endian);
+            if (endian > 3) return fail(why, why_size, "a memory export's 64- or 128-bit swap of a smaller element", endian);
+            constexpr u32 places[4] = {0, 1, 3, 2}; // (a byte at p goes to p ^ this)
+            moved = places[endian] & ~(size - 1);
+            if (moved) {
+                if (r.trial) return fail(why, why_size, "a memory export's swap the GPU's path has not", endian);
+                report_unmodelled("Xenos memory export", "an element smaller than what its endian swap turns: moved within it (no game seen with one)", endian);
+            }
             u32 v0 = d[0];
-            if (endian == 1) v0 = ((v0 & 0xff) << 8) | ((v0 >> 8) & 0xff);
+            if (places[endian] & (size - 1)) v0 = ((v0 & 0xff) << 8) | ((v0 >> 8) & 0xff);
             for (u32 i = 0; i < size; ++i) bytes[i] = static_cast<u8>(v0 >> (8 * i));
         } else {
             const u32 n = size / 4;
@@ -578,7 +596,7 @@ struct machine {
             for (u32 i = 0; i < n; ++i)
                 for (u32 k = 0; k < 4; ++k) bytes[4 * i + k] = static_cast<u8>(s[i] >> (8 * k));
         }
-        const u64 at = (4ull * (x & 0x3fffffff) + u64{index} * size) & RAM_MASK;
+        const u64 at = ((4ull * (x & 0x3fffffff) + u64{index} * size) & RAM_MASK) ^ moved;
         if (at + size > r.ram_size) return fail(why, why_size, "a memory export outside RAM", static_cast<u32>(at));
         if (r.trial) {
             r.trial->push_back({x, z, w, size});
