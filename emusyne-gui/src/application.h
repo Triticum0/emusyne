@@ -597,6 +597,7 @@ struct imgui_emusyne_app {
     void stop_sharing_host_display();
     bool follows_xbox_frames() const; // the window draws when the Xbox's display has a new frame
     bool host_display_new_frame() const { return host_display_source != nullptr; }
+    bool shows_at_once() const;
     bool paces_xbox_display() const;  // the window's frames present late in a refresh (vulkan_main)
     // Waits for the Xbox's newest frame to be one composed since `since`, until `until` at the
     // latest (the window's frame shows it).

@@ -3547,6 +3547,13 @@ void imgui_emusyne_app::retake_host_display()
 // The window shows the Xbox's display, composed on another thread, as the machine runs: its frames
 // need little time of their own, and may present late in a refresh.
 #if EMUSYNE_HAS_CORE(xbox) || (EMUSYNE_HAS_CORE(xbox360) && defined(JSM_VULKAN))
+// Each picture goes to the display as soon as the game has it, and waits for no refresh: a variable refresh rate display, or VSync
+// off where the surface takes pictures so. With VSync on a picture that is in time keeps its refresh (the main loop's latch).
+bool imgui_emusyne_app::shows_at_once() const
+{
+    return vrr_display || (settings.get_setting_int("vsync", 0) == 2 && device && device->present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR);
+}
+
 bool imgui_emusyne_app::paces_xbox_display() const
 {
     // Test builds: EMUSYNE_TEST_X360_UNPACED shows the Xbox 360's newest picture at each refresh, as before 2026-12-21.
@@ -3559,7 +3566,7 @@ bool imgui_emusyne_app::paces_xbox_display() const
 bool imgui_emusyne_app::follows_xbox_frames() const
 {
 #ifdef __APPLE__
-    if (!vrr_display) return false; // paced to the display link instead (the main loop's paced_refresh)
+    if (!shows_at_once()) return false; // paced to the display link instead (the main loop's paced_refresh)
 #endif
     return paces_xbox_display() && !benchmark_mode;
 }
@@ -3605,6 +3612,7 @@ u64 imgui_emusyne_app::xbox_never_shown() const
     return with_paced_renderer(u64{0}, [](auto &r) { return r.never_shown(); });
 }
 #else
+bool imgui_emusyne_app::shows_at_once() const { return vrr_display; }
 bool imgui_emusyne_app::paces_xbox_display() const { return false; }
 bool imgui_emusyne_app::follows_xbox_frames() const { return false; }
 void imgui_emusyne_app::wait_xbox_display(std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point) {}
@@ -3771,6 +3779,7 @@ void imgui_emusyne_app::record_host_display_copy(void *command_buffer)
 }
 #else
 void imgui_emusyne_app::show_host_display() {}
+bool imgui_emusyne_app::shows_at_once() const { return vrr_display; }
 bool imgui_emusyne_app::paces_xbox_display() const { return false; }
 bool imgui_emusyne_app::follows_xbox_frames() const { return false; }
 void imgui_emusyne_app::wait_xbox_display(std::chrono::steady_clock::time_point, std::chrono::steady_clock::time_point) {}
@@ -5292,7 +5301,7 @@ u64 imgui_emusyne_app::xbox_display_sync_period() const
 {
 #if EMUSYNE_HAS_CORE(xbox360)
     // The Xbox 360 in real time, by the same rule.
-    if (which == jsm::systems::XBOX360 && fsys && fsys->sys && fsys->output.display && real_time() && !vrr_display && !benchmark_mode &&
+    if (which == jsm::systems::XBOX360 && fsys && fsys->sys && fsys->output.display && real_time() && !shows_at_once() && !benchmark_mode &&
         settings.get<setting::snap_refresh>() && !g_vsync_virtual.load(std::memory_order_relaxed)) {
         const u64 period = refresh_period_ns();
         const double fps = fsys->output.display->fps, hz = period ? 1e9 / double(period) : 0.0;
@@ -5300,7 +5309,7 @@ u64 imgui_emusyne_app::xbox_display_sync_period() const
     }
 #endif
 #if EMUSYNE_HAS_CORE(xbox)
-    if (!fsys || !fsys->sys || which != jsm::systems::XBOX || vrr_display || benchmark_mode || replaying || rec_file ||
+    if (!fsys || !fsys->sys || which != jsm::systems::XBOX || shows_at_once() || benchmark_mode || replaying || rec_file ||
         !settings.get<setting::snap_refresh>() || g_vsync_virtual.load(std::memory_order_relaxed))
         return 0;
     const u64 period = refresh_period_ns();
@@ -22805,7 +22814,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
         // Test builds: EMUSYNE_TEST_FOLLOW presents each machine picture as it comes (the path without a refresh to
         // pace to); EMUSYNE_TEST_CAPTURE_AT takes the picture that far into active scanout (0: its start).
         static const bool test_follow = test_env("EMUSYNE_TEST_FOLLOW") != nullptr;
-        const bool paces_to_refresh = have_image && app.paces_xbox_display() && !app.vrr_display && !test_follow;
+        const bool paces_to_refresh = have_image && app.paces_xbox_display() && !app.shows_at_once() && !test_follow;
         static const bool no_refresh = test_env("EMUSYNE_TEST_NO_REFRESH") != nullptr; // test builds: as without one
         if ((paces_to_refresh || test_follow) && !no_refresh) poll_window_vsync(); // Windows: the compositor's refresh
         // No refresh known (not variable refresh): the window ticks once a console field, a fixed offset after each
@@ -22836,7 +22845,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
             static const bool catcher = test_env("EMUSYNE_TEST_NO_CATCHER") == nullptr;
             auto &xbox = *static_cast<XBOX::core *>(app.fsys->sys);
             xbox.gpu.host.scanout_catcher = catcher && xbox.dynamic.enabled;
-            xbox.catcher_vrr = app.vrr_display;
+            xbox.catcher_vrr = app.shows_at_once();
             static const char *capture_us = test_env("EMUSYNE_TEST_CAPTURE_US");
             static_cast<XBOX::core *>(app.fsys->sys)->test_capture_us = capture_us ? u64(std::clamp(std::atoll(capture_us), 0LL, 8000LL)) : 0;
         }
@@ -22844,7 +22853,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
 #if EMUSYNE_HAS_CORE(xbox360) && defined(JSM_VULKAN)
         if (app.fsys && app.fsys->sys && app.which == jsm::systems::XBOX360) {
             auto &x360 = *static_cast<XBOX360::core *>(app.fsys->sys);
-            x360.display_follows.store(app.vrr_display, std::memory_order_relaxed);
+            x360.display_follows.store(app.shows_at_once(), std::memory_order_relaxed);
             x360.frame_limit.store(xbox_frame_limit_vblanks(app.settings, jsm::systems::XBOX360, xbox_game_id(app.fsys),
                                                             app.fsys->output.display ? app.fsys->output.display->fps : 0.0),
                                    std::memory_order_relaxed);
