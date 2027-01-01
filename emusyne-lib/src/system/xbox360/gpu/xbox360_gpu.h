@@ -102,6 +102,7 @@ struct core {
     static constexpr u64 NTSC_FRAME_NUM = 160'160'000, NTSC_FRAME_DEN = 3, PAL_FRAME_NUM = 64'000'000, PAL_FRAME_DEN = 1;
     u64 frame_num{NTSC_FRAME_NUM}, frame_den{NTSC_FRAME_DEN}, frame_origin{};
     u64 rate_num{}, rate_den{};
+    u64 mode_num{NTSC_FRAME_NUM}, mode_den{NTSC_FRAME_DEN}; // the mode's own (or the rate set), whatever `follow` makes of it
     std::atomic<u64> frame_period{NTSC_FRAME_NUM << 16 | NTSC_FRAME_DEN};
     // A machine time as a time into the frames, in 1/frame_den cycles (0 before frame_origin), and
     // such a time back to the first machine cycle at or after it.
@@ -109,6 +110,10 @@ struct core {
     [[nodiscard]] u64 machine_time(u64 ft) const { return frame_origin + (ft + frame_den - 1) / frame_den; }
     void frame_rate_from_mode();
     void set_frame_period(u64 num, u64 den);
+    // The frames from the one that starts at `start` on `length` machine cycles long (0: the mode's own), as the host's display has
+    // them (core::follow_display); `told`: the length without this frame's trim, for frame_period. Nothing where an event was sent
+    // past that start already: at the next frame then.
+    void follow(u64 start, u64 length, u64 told);
     // The rate set (num / den cycles a frame, den below 65,536; 0, 0 for the mode's), at once.
     void set_rate(u64 num, u64 den);
     // The machine time the frame after the one `now` falls in starts.

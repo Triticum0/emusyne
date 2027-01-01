@@ -102,8 +102,8 @@ void core::reset() {
     display_due = 0;
     vline_occurred = false;
     // NTSC's frame from 0, or the rate set (kept across a reset).
-    frame_num = NTSC_FRAME_NUM;
-    frame_den = NTSC_FRAME_DEN;
+    frame_num = mode_num = NTSC_FRAME_NUM;
+    frame_den = mode_den = NTSC_FRAME_DEN;
     frame_origin = 0;
     frame_period.store(NTSC_FRAME_NUM << 16 | NTSC_FRAME_DEN, std::memory_order_release);
     if (rate_num) set_frame_period(rate_num, rate_den);
@@ -263,7 +263,9 @@ void core::frame_rate_from_mode() {
 }
 
 void core::set_frame_period(u64 num, u64 den) {
-    if (num == frame_num && den == frame_den) return;
+    if (num == mode_num && den == mode_den) return;
+    mode_num = num;
+    mode_den = den;
     // (Not before the display's last look: an event sent ahead has the checked times past the clock, display_events.)
     const u64 now = std::max({clock.load(std::memory_order_relaxed), vblank_checked, vline_checked});
     frame_num = num;
@@ -272,6 +274,17 @@ void core::set_frame_period(u64 num, u64 den) {
     vblank_checked = vline_checked = now;
     frame_period.store(num << 16 | den, std::memory_order_release);
     display_due.store(now);
+}
+
+void core::follow(u64 start, u64 length, u64 told) {
+    const display_hold hold(*this);
+    const u64 num = length ? length : mode_num, den = length ? 1 : mode_den;
+    if ((num == frame_num && den == frame_den) || std::max(vblank_checked, vline_checked) > start) return;
+    frame_num = num;
+    frame_den = den;
+    frame_origin = start;
+    frame_period.store(length ? told << 16 | 1 : mode_num << 16 | mode_den, std::memory_order_release);
+    display_due.store(start);
 }
 
 void core::set_rate(u64 num, u64 den) {
