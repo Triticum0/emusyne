@@ -197,6 +197,26 @@ void core::rt_hitch(u64 now) {
     }
 }
 
+void core::follow_display(u64 frame_start) {
+    const u64 period_ns = display_sync_period_ns.load(std::memory_order_relaxed), own = xenos_gpu.mode_num, den = xenos_gpu.mode_den;
+    u64 length = period_ns * 16 / 5; // 3.2 cycles a nanosecond
+    const auto apart = [](u64 a, u64 b) { return a > b ? a - b : b - a; };
+    if (apart(length * den, own) * 100 > own) length = 0;
+    // A display's period is measured, and may come a little different each time: under a microsecond is no change.
+    if (length && followed_length && apart(length, followed_length) < 3200) length = followed_length;
+    if (!length && !followed_length) return;
+    followed_length = length;
+    i64 trim = 0;
+    if (const u64 phase_ns = display_sync_phase_ns.load(std::memory_order_relaxed); length && phase_ns && xenos_gpu.vblanks) {
+        const i64 period = static_cast<i64>(period_ns);
+        i64 off = (static_cast<i64>(steady_at(xenos_gpu.vblank_at)) - static_cast<i64>(phase_ns)) % period;
+        if (off > period / 2) off -= period;
+        if (off < -period / 2) off += period;
+        if (std::abs(off) > 20'000) trim = std::clamp<i64>(off / 16, -period / 128, period / 128) * 16 / 5;
+    }
+    xenos_gpu.follow(frame_start, length ? static_cast<u64>(static_cast<i64>(length) - trim) : 0, length);
+}
+
 u32 core::finish_frame() {
     // One frame of the display's: the machine runs to the start of the display's next frame
     // (xenos_gpu.frame_end_after), the schedule its vertical blanks fall on, at the programmed mode's
@@ -209,6 +229,7 @@ u32 core::finish_frame() {
         pios.display.display.set_fps(3.2e9 * static_cast<double>(period & 0xffff) / static_cast<double>(period >> 16));
     }
     const u64 at = std::atomic_ref<u64>(machine_cycles).load(std::memory_order_acquire);
+    if (real_time && frame_at) follow_display(frame_at);
     run_to = xenos_gpu.frame_end_after(clock_runs_on && frame_at && frame_at < at ? frame_at : at);
     run_cpu(run_to > at ? run_to - at : 0);
     frame_at = run_to;

@@ -5282,6 +5282,15 @@ bool imgui_emusyne_app::pc_real_time() const
 
 u64 imgui_emusyne_app::xbox_display_sync_period() const
 {
+#if EMUSYNE_HAS_CORE(xbox360)
+    // The Xbox 360 in real time, by the same rule.
+    if (which == jsm::systems::XBOX360 && fsys && fsys->sys && fsys->output.display && real_time() && !vrr_display && !benchmark_mode &&
+        settings.get<setting::snap_refresh>() && !g_vsync_virtual.load(std::memory_order_relaxed)) {
+        const u64 period = refresh_period_ns();
+        const double fps = fsys->output.display->fps, hz = period ? 1e9 / double(period) : 0.0;
+        return period && std::abs(fps - hz) / hz < 0.01 ? period : 0;
+    }
+#endif
 #if EMUSYNE_HAS_CORE(xbox)
     if (!fsys || !fsys->sys || which != jsm::systems::XBOX || vrr_display || benchmark_mode || replaying || rec_file ||
         !settings.get<setting::snap_refresh>() || g_vsync_virtual.load(std::memory_order_relaxed))
@@ -5298,6 +5307,13 @@ u64 imgui_emusyne_app::xbox_display_sync_period() const
 
 void imgui_emusyne_app::set_xbox_display_sync([[maybe_unused]] u64 period_ns, [[maybe_unused]] u64 phase_ns)
 {
+#if EMUSYNE_HAS_CORE(xbox360)
+    if (fsys && fsys->sys && which == jsm::systems::XBOX360) {
+        auto &x360 = *static_cast<XBOX360::core *>(fsys->sys);
+        x360.display_sync_phase_ns.store(period_ns ? phase_ns : 0, std::memory_order_relaxed);
+        x360.display_sync_period_ns.store(period_ns, std::memory_order_relaxed);
+    }
+#endif
 #if EMUSYNE_HAS_CORE(xbox)
     if (!fsys || !fsys->sys || which != jsm::systems::XBOX) return;
     auto &xbox = *static_cast<XBOX::core *>(fsys->sys);
