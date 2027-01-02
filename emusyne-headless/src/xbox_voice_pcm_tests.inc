@@ -631,7 +631,9 @@ template<class Check> void voice_pcm_board_tests(XBOX::core &b,Check check) {
     check(b.apu.mix()[1]==2*256 && !b.apu.voice_output_ready,"the next frame's start puts it in MIXBUF");
     u32 value=0;
     check(b.read_memory(0xfe835000,4)==256 && b.apu.gp.read_data(false,0x1400,value) && value==256 && b.apu.gp.dma_word(0x1400,value,false) && value==256,"voice output shares host, DSP and DMA MIXBUF backing");
-    check(b.apu.gp.write_data(false,0x17ff,0xffabcdef) && b.read_memory(0xfe835ffc,4)==0xabcdef,"DSP MIXBUF write visible through host endpoint");
+    check(b.apu.gp.write_data(false,0x17ff,0xffabcdef) && b.read_memory(0xfe835ffc,4)==0 && b.apu.gp.read_data(false,0xfff,value) && value==0xabcdef,
+          "a DSP write to a mix bin no voice wrote is seen at X:C00 alone");
+    check(b.apu.gp.write_data(false,0x141f,0xffabcdef) && b.read_memory(0xfe83507c,4)==0xabcdef,"DSP MIXBUF write visible through host endpoint");
     command(0x2f8,9);command(0x140,0x40040);
     check(!b.refusal.valid && b.read_memory(record+0x54,4)==0x240000 && b.apu.front_end.voices.selected==9,"pause targets parameter handle and preserves active state and selection");
     check(b.process_voice_frame() && b.apu.front_end.voices.rendered_frames==2 && b.apu.voice_output[0]==0,"paused voice does not fetch or advance PCM");
