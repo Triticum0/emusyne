@@ -82,7 +82,8 @@ bool core::draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, si
     if (source == SOURCE_DMA) {
         const u32 at = (dma_base & ~(wide ? 3u : 1u)) & 0x1fffffff, bytes = count * (wide ? 4u : 2u);
         if (u64{at} + bytes > port.ram_size) return fail("its indices or factors outside RAM", at);
-        if (bytes && !here_for_cpu(at, bytes, "a tessellated draw's indices or factors", why, why_size)) return false;
+        // (An export of the GPU's that made them is waited for once: its shader's are the CPU's from then on.)
+        if (!land_pending(at, bytes + (at & 3), "a tessellated draw's indices or factors", why, why_size)) return false;
         stream = {port.ram + at, bytes};
     } else if (source != SOURCE_AUTO_INDEX) return fail("its indices' source", initiator);
     if (adaptive && (stream.empty() || !wide)) {
