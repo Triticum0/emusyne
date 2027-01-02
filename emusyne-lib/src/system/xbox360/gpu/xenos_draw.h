@@ -1587,7 +1587,7 @@ struct texture_index {
 struct patches_draw {
     u32 slot{}, as{4}, point_words{6};
     std::vector<float> points;
-    std::vector<u32> corners;
+    std::vector<u16> corners;
 };
 void draw_as_patches(const patches_draw *part);
 // The capture just refused was of a rectangle list whose indices are in no order: to be drawn so. (Asked once.)
