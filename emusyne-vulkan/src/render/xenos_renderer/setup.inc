@@ -6,8 +6,7 @@ bool xenos_render_worker::start(vk_context *context, const std::string &shader_p
     if (!renderer.setup(context)) return false;
     renderer.build_own();
     if (!background) renderer.wait_pack(), renderer.wait_interp();
-    launch("xenos-render");
-    run([](xenos_renderer &r) { r.wait_own(); }); // (before any job of the machine's)
+    launch("xenos-render"); // (its thread waits for the renderer's own pipelines before the first job)
     return true;
 }
 

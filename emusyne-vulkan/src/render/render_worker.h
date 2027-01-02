@@ -74,6 +74,8 @@ void render_worker<Renderer>::launch(const char *name) {
             }
             wake.notify_one();
         };
+    // (Busy from here on, for who settles it before its first job.)
+    if constexpr (requires { renderer.wait_own(); }) busy = true;
     thread = std::thread([this, name] {
 #if defined(__APPLE__)
         pthread_setname_np(name);
@@ -83,6 +85,15 @@ void render_worker<Renderer>::launch(const char *name) {
 #elif !defined(_WIN32) // no pthreads on Windows
         pthread_setname_np(pthread_self(), name);
 #endif
+        // What the renderer is still building for itself, before any job. Not a job of its own: the jobs' numbers are their owner's too.
+        if constexpr (requires { renderer.wait_own(); }) {
+            renderer.wait_own();
+            {
+                const std::lock_guard held(lock);
+                busy = false;
+            }
+            done.notify_all();
+        }
         loop();
     });
 }
