@@ -5760,6 +5760,7 @@ void imgui_emusyne_app::gui_mt_start()
         // machine gets one of its own.
         if (x360_host_renderer && x360_host_renderer_core != fsys->sys) retire_x360_host_renderer();
         const bool made_now = !x360_host_renderer;
+        start_host_vsync(device ? device->window : nullptr); // (its pictures are timed to the display, as the Xbox's)
         if (made_now) {
             // The game's shader pack: the pipelines it drew with before built ahead, the new ones kept.
             auto &cp = static_cast<XBOX360::core *>(fsys->sys)->xenos_gpu.cp;
