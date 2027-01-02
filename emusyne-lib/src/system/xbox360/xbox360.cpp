@@ -1047,6 +1047,12 @@ void core::option_changed(const char *key, i32 value) {
         apply_refresh();
         return;
     }
+    if (!std::strcmp(key, "xbox360_gpu_timing")) {
+        if (value < 0 || value > 2) return;
+        if (const bool waits = value == 2; xenos_gpu.cp.chip_waits_on.exchange(waits, std::memory_order_acq_rel) != waits)
+            std::fprintf(stderr, "[xbox360] GPU timing: %s (frame %llu)\n", waits ? "this computer's" : "simulated, instant", static_cast<unsigned long long>(frames));
+        return;
+    }
     if (!std::strcmp(key, "xbox360_drive_timing")) {
         if (value >= 0 && value <= 2) drive_timing_option = value;
         apply_drive_timing();
