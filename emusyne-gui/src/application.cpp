@@ -5351,7 +5351,8 @@ bool imgui_emusyne_app::pc_real_time() const
 
 u64 imgui_emusyne_app::xbox_display_sync_period() const
 {
-    if (!display_sync(settings) || online()) return 0; // (online the others' consoles keep their own rate)
+    // At first the Xbox 360 alone, and not online, where the others' consoles keep their own rate; the Xbox with every system.
+    if (which == jsm::systems::XBOX360 ? !display_sync(settings) || online() : display_sync(settings) != 2) return 0;
 #if EMUSYNE_HAS_CORE(xbox360)
     // The Xbox 360 in real time, by the same rule.
     if (which == jsm::systems::XBOX360 && fsys && fsys->sys && fsys->output.display && real_time() && !shows_at_once() && !benchmark_mode &&
