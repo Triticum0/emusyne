@@ -1012,6 +1012,10 @@ struct imgui_emusyne_app {
         "which the Xbox's frames are timed to.";
     static constexpr const char *snap_refresh_help =
         "If real display within 1%, runs console at real display rate. No online play.";
+    // "Sync to the display's refresh rate": 0 off, 1 for the Xbox and the Xbox 360 (at first), 2 for every system. One that was
+    // turned on or off where the setting had those two alone is 2 or 0.
+    static constexpr const char *display_sync_names[] = {"Off", "Xbox and Xbox 360", "Every system"};
+    static int display_sync(const AppSettings &settings);
     console_ui console; // the controller interface: alone, or under the full GUI
     voice_audio voice; // voice devices' host microphones and earpieces (the Audio settings' Microphone)
     bool push_to_talk_held{}; // this frame's Push to talk hotkey, for every microphone

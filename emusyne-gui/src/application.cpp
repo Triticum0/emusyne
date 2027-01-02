@@ -1464,13 +1464,18 @@ static void replay_mouse_poll(void *, i32 &dx, i32 &dy, i32 &dw, u32 &buttons) {
     g_replay_mouse_dy = 0;
 }
 
-// Frame-pacing target fps. When the "snap_refresh" setting is on and the emulated refresh is within 3% of the
+int imgui_emusyne_app::display_sync(const AppSettings &settings) {
+    if (!settings.is_set(setting::display_sync) && settings.is_set(setting::snap_refresh)) return settings.get<setting::snap_refresh>() ? 2 : 0;
+    return std::clamp(settings.get<setting::display_sync>(), 0, 2);
+}
+
+// Frame-pacing target fps. When the display's sync is on for every system and the emulated refresh is within 3% of the
 // monitor's actual refresh rate, pace to the MONITOR's rate instead (e.g. 59.94 -> 60.00) so VSync presents
 // land 1:1 and the periodic refresh-mismatch judder disappears (the game then runs ~0.1% off-speed). Off by
 // default; falls back to the guest rate when off, no window, or the rates differ by more than 3%.
 static double snapped_pace_fps(double guest_fps, const AppSettings &settings, SDL_Window *window) {
     if (guest_fps <= 0.0) guest_fps = 60.0;
-    if (!settings.get<setting::snap_refresh>() || !window) return guest_fps;
+    if (imgui_emusyne_app::display_sync(settings) != 2 || !window) return guest_fps;
     double hz = 0.0;
     if (const u64 period = refresh_period_ns()) hz = 1e9 / double(period);
     else if (const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)); m && m->refresh_rate > 0.0f)
@@ -5293,7 +5298,7 @@ void imgui_emusyne_app::emu_thread_produce()
         // when the host clock reaches it). A second pacer here would only hold the machine off
         // its own schedule.
         if (real_time()) { mt_pace_ns = 0; return; }
-        // Same pacing-rate rule as the sync path: guest rate, monitor-snapped when snap_refresh is on
+        // Same pacing-rate rule as the sync path: guest rate, monitor-snapped when the display's sync is on for every system
         // (kills the 59.94-vs-60 beat under VSync). SDL_GetCurrentDisplayMode is safe off-main-thread.
         double fps = snapped_pace_fps(fsys->output.display ? fsys->output.display->fps : 0.0,
                                       settings, device ? device->window : nullptr);
@@ -5346,10 +5351,11 @@ bool imgui_emusyne_app::pc_real_time() const
 
 u64 imgui_emusyne_app::xbox_display_sync_period() const
 {
+    if (!display_sync(settings) || online()) return 0; // (online the others' consoles keep their own rate)
 #if EMUSYNE_HAS_CORE(xbox360)
     // The Xbox 360 in real time, by the same rule.
     if (which == jsm::systems::XBOX360 && fsys && fsys->sys && fsys->output.display && real_time() && !shows_at_once() && !benchmark_mode &&
-        settings.get<setting::snap_refresh>() && !g_vsync_virtual.load(std::memory_order_relaxed)) {
+        !g_vsync_virtual.load(std::memory_order_relaxed)) {
         const u64 period = refresh_period_ns();
         const double fps = fsys->output.display->fps, hz = period ? 1e9 / double(period) : 0.0;
         return period && std::abs(fps - hz) / hz < 0.01 ? period : 0;
@@ -5357,7 +5363,7 @@ u64 imgui_emusyne_app::xbox_display_sync_period() const
 #endif
 #if EMUSYNE_HAS_CORE(xbox)
     if (!fsys || !fsys->sys || which != jsm::systems::XBOX || shows_at_once() || benchmark_mode || replaying || rec_file ||
-        !settings.get<setting::snap_refresh>() || g_vsync_virtual.load(std::memory_order_relaxed))
+        g_vsync_virtual.load(std::memory_order_relaxed))
         return 0;
     const u64 period = refresh_period_ns();
     if (!period) return 0;
@@ -10308,8 +10314,12 @@ void imgui_emusyne_app::render_settings_page_general()
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", vrr_display_help);
 #endif
     {
-        bool snap = settings.get<setting::snap_refresh>();
-        if (ImGui::Checkbox("Sync to the display's refresh rate", &snap)) settings.set<setting::snap_refresh>(snap);
+        int sync = display_sync(settings);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Sync to the display's refresh rate");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(200.f);
+        if (ImGui::Combo("##display_sync", &sync, display_sync_names, IM_ARRAYSIZE(display_sync_names))) settings.set<setting::display_sync>(sync);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", snap_refresh_help);
     }
 
@@ -10604,7 +10614,7 @@ void imgui_emusyne_app::render_settings_page_general()
     }
 
     static constexpr std::string_view page_keys[] = {
-        "recent_limit", "ui_theme", "notify_updates", "vrr_display", "snap_refresh", "perf_overlay_shown", "perf_numbers",
+        "recent_limit", "ui_theme", "notify_updates", "vrr_display", "snap_refresh", "display_sync", "perf_overlay_shown", "perf_numbers",
         "perf_graph", "perf_average", "vsync", "gpu_device", "mt_ui_split", "async_workers", "ff_speed", "ff_skip_render",
         "restore_persistent_stores_from_state", "persistent_store_sync_interval_ms", "persistent_store_sync_on_pause",
         "rtc_default_user", "virtual_scale", "show_virtual_controller", "show_virtual_keyboard", "stick_as_dpad",

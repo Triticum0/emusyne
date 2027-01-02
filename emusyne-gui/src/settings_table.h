@@ -48,6 +48,7 @@ enum class setting_kind : u8 {
     row(perf_average, "settings", "perf_average", whole, 3) \
     row(perf_graph, "settings", "perf_graph", whole, 0) \
     row(controller_hotkeys, "settings", "controller_hotkeys", whole, 1) /* whose controller: 0 any, 1-4 that player's */ \
+    row(display_sync, "settings", "display_sync", whole, 1) /* imgui_emusyne_app::display_sync */ \
     row(perf_log, "settings", "perf_log", whole, 1) \
     row(perf_numbers, "settings", "perf_numbers", whole, 1) \
     row(perf_overlay, "settings", "perf_overlay", whole, 0) \
