@@ -243,7 +243,8 @@ int dsp_jit_fuzz(u64 programs,u64 seed) {
         for(auto &w:d->x)w=u32(rng()&0xffffff);
         for(auto &w:d->y)w=u32(rng()&0xffffff);
         if(encoder)for(auto &w:d->y_rom)w=u32(rng()&0xffffff); // any contents: the ROM's are not the point
-        for(auto &w:d->mix)w=u32(rng()&0xffffff);
+        for(auto &bank:d->mix)for(auto &w:bank)w=u32(rng()&0xffffff);
+        d->mixbuf_bank=u8(rng()&1);d->mixbuf_valid_mask=u32(rng());
         const u32 range=encoder?0x100:0x400;
         // Address modes: linear half the time, else modulo (powers of two and not), reverse carry,
         // multiple wrap-around, now and then a reserved value; offsets mostly small, some a whole

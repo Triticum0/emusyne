@@ -403,7 +403,7 @@ template<class Check> void dsp_execution_tests(Check check) {
         for(const bool compiled:{false,true}) {
             auto k=std::make_unique<DSP>();
             if(compiled)DSP56300::JIT::enable(*k,true,false);
-            k->x.fill(0x3c3c3c);k->y.fill(0x5a5a5a);k->mix.fill(0x969696);
+            k->x.fill(0x3c3c3c);k->y.fill(0x5a5a5a);for(auto &bank:k->mix)bank.fill(0x969696);k->mixbuf_valid_mask=~0u;
             k->cpu.data[0]=0xabcdef;k->cpu.data[1]=0x123456;k->cpu.accumulator[0]=0x00111111000000ull;
             for(u32 at=0;u32 w:past_program)k->program[at++]=w;
             k->cpu.booted=true;
@@ -412,7 +412,7 @@ template<class Check> void dsp_execution_tests(Check check) {
             bool kept=true;
             for(const u32 w:k->x)kept=kept && w==0x3c3c3c;
             for(const u32 w:k->y)kept=kept && w==0x5a5a5a;
-            for(const u32 w:k->mix)kept=kept && w==0x969696;
+            for(const auto &bank:k->mix)for(const u32 w:bank)kept=kept && w==0x969696;
             check(ran && k->cpu.pc==0xe && k->cpu.r[1]==0xffffe7 && k->cpu.r[2]==0x5a52 && !k->cpu.data[0] && !k->cpu.data[1] &&
                   !k->cpu.accumulator[0] && kept && k->cpu.stopped==DSP::fault::none && (!compiled || !k->jit->mismatches),
                   compiled?"the recompiler reads zero where no GP memory answers and drops writes there, as the interpreter":
@@ -471,7 +471,7 @@ template<class Check> void dsp_execution_tests(Check check) {
         for(const bool compiled:{false,true}) {
             auto k=std::make_unique<DSP>();
             if(compiled)DSP56300::JIT::enable(*k,true,false);
-            k->y[0x123]=0x5a0123;k->x[0x124]=0x3c0124;k->mix[5]=0x123456;
+            k->y[0x123]=0x5a0123;k->x[0x124]=0x3c0124;k->mix[0][5]=0x123456;k->mixbuf_valid_mask=1;
             k->cpu.data[2]=0x777777;k->cpu.data[3]=0x777777;
             for(u32 at=0;u32 w:x_repeat_program)k->program[at++]=w;
             k->cpu.booted=true;
@@ -482,6 +482,44 @@ template<class Check> void dsp_execution_tests(Check check) {
                   k->cpu.stopped==DSP::fault::none && (!compiled || !k->jit->mismatches),
                   compiled?"the recompiler's GP X repeats every 4000h words, as the interpreter's":
                            "the interpreter's GP X repeats every 4000h words");
+        }
+        // MIXBUF is two banks that change places at each frame of the voices, with a bit for each bin the voices
+        // wrote: X:1400 reads zero in a bin they did not, X:C00 what was left there two frames before. The GP's own
+        // writes land in the current bank and mark nothing.
+        const std::initializer_list<u32> mixbuf_program{
+            0x44f000,0x001405, // move x:$1405,x0      bin 0, written by the voices
+            0x45f000,0x001425, // move x:$1425,x1      bin 1, not written: zero
+            0x447000,0x001426, // move x0,x:$1426      the GP's own write to bin 1
+            0x47f000,0x000c26, // move x:$c26,y1       read back through the other place
+            0x62f400,0x001426, // move #$1426,r2
+            0x63f400,0x000c25, // move #$c25,r3
+            0x46e300,          // move x:(r3),y0       bin 1's old word
+            0x56da00,          // move x:(r2)+,a       still zero
+            0x0c000e,          // jmp $e
+        };
+        for(const bool compiled:{false,true}) {
+            auto k=std::make_unique<DSP>();
+            if(compiled)DSP56300::JIT::enable(*k,true,false);
+            k->mix[1][0x25]=0x00beef;
+            std::array<u32,0x400> voices{};voices.fill(0x111111);
+            k->commit_voice_mix(1,voices);
+            k->cpu.data[1]=0x777777;k->cpu.accumulator[0]=0x00111111000000ull;
+            for(u32 at=0;u32 w:mixbuf_program)k->program[at++]=w;
+            k->cpu.booted=true;
+            u64 executed=0;bool ran=true;
+            for(u32 pass=0;pass<4 && ran;++pass)ran=k->run(16,executed);
+            u32 gated=~0u,raw=~0u;
+            const bool host=k->read_memory(0x5000+0x25*4,gated) && k->read_memory(0x3000+0x25*4,raw);
+            check(ran && k->cpu.pc==0xe && k->cpu.data[0]==0x111111 && !k->cpu.data[1] && k->cpu.data[2]==0x00beef &&
+                  k->cpu.data[3]==0x111111 && !k->cpu.accumulator[0] && host && !gated && raw==0x00beef &&
+                  k->cpu.stopped==DSP::fault::none && (!compiled || !k->jit->mismatches),
+                  compiled?"the recompiler reads MIXBUF's bank of the frame, zero at X:1400 in a bin no voice wrote, as the interpreter":
+                           "the interpreter reads MIXBUF's bank of the frame, zero at X:1400 in a bin no voice wrote");
+            k->commit_voice_mix(0,voices);
+            const bool other=k->read_data(false,0x1405,gated) && k->read_data(false,0xc05,raw) && !gated && !raw;
+            k->commit_voice_mix(0,voices);
+            check(other && k->read_data(false,0x1405,gated) && k->read_data(false,0xc05,raw) && !gated && raw==0x111111,
+                  "MIXBUF's banks change places at a frame without voices too, and keep their words");
         }
         // Each illegal instruction's address goes with its exception for the report: ILLEGAL, an
         // undefined word, a cache instruction with the cache disabled, and ILLEGAL repeated.
@@ -551,7 +589,7 @@ template<class Check> void dsp_execution_tests(Check check) {
         word(address<200?address:address<0x300?200+address-0x180:583+address-0x300,value);
     };
     for(u32 n=0;n<7264;++n)word(n,0x123400+n);
-    ep->program.fill(0x654321);ep->x.fill(0x123456);ep->y.fill(0xabcdef);ep->mix.fill(0x789abc);
+    ep->program.fill(0x654321);ep->x.fill(0x123456);ep->y.fill(0xabcdef);for(auto &bank:ep->mix)bank.fill(0x789abc);
     ep->cpu.pc=17;ep->cpu.sr=0x456;ep->cpu.omr=7;
     u32 fetched=0xabcdef;
     check(!ep->read_program(0x1000,fetched) && fetched==0xabcdef,"unloaded EP has no extended program backing");
@@ -565,7 +603,7 @@ template<class Check> void dsp_execution_tests(Check check) {
     good=true;
     for(u32 address=200;address<0x180;++address)good=good && ep->read_program(address,fetched) && fetched==0x654321;
     check(good && ep->read_program(0x2ff,fetched) && fetched==0x654321,"encoder load preserves original P RAM gaps");
-    check(ep->x.front()==0x123456 && ep->x.back()==0x123456 && ep->y.front()==0xabcdef && ep->y.back()==0xabcdef && ep->mix.front()==0x789abc && ep->mix.back()==0x789abc && ep->cpu.pc==17 && ep->cpu.sr==0x456 && ep->cpu.omr==7,"encoder load leaves data banks and execution state unchanged");
+    check(ep->x.front()==0x123456 && ep->x.back()==0x123456 && ep->y.front()==0xabcdef && ep->y.back()==0xabcdef && ep->mix[0].front()==0x789abc && ep->mix[1].back()==0x789abc && ep->cpu.pc==17 && ep->cpu.sr==0x456 && ep->cpu.omr==7,"encoder load leaves data banks and execution state unchanged");
     fetched=0xabcdef;
     check(!ep->read_program(0x1d19,fetched) && !ep->read_program(0x2000,fetched) && !ep->read_program(0xffffff,fetched) && !ep->read_program(0xffffffff,fetched) && fetched==0xabcdef,"encoder program resolver rejects addresses beyond the loaded endpoint without mutation");
     check(ep->read_memory(0xdffc,fetched) && !ep->read_memory(0xe000,fetched) && !ep->write_memory(0xe000,0) && ep->dma_word(0x37ff,fetched,false) && !ep->dma_word(0x3800,fetched,false) && !ep->dma_word(0x3800,fetched,true),"encoder backing does not expand host or DMA P RAM bounds");
@@ -585,7 +623,7 @@ template<class Check> void dsp_execution_tests(Check check) {
     const u64 reset_revision=ep->program_revision;
     ep->reset();
     check(ep->encoder_rom==loaded && ep->program_revision>reset_revision && ep->program[0]==0x123400 && ep->program[0xfff]==0x123400+583+0xfff-0x300 && ep->read_program(0x1d18,fetched) && fetched==0x123400+7263,"cold reset retains owned immutable image and restores P RAM after host and source mutations");
-    check(ep->program[200]==0 && ep->program[0x2ff]==0 && ep->x[0]==0 && ep->y[0]==0 && ep->mix[0]==0 && !ep->reset_control && !ep->cpu.booted,"encoder cold reset clears non-image banks and keeps processor held");
+    check(ep->program[200]==0 && ep->program[0x2ff]==0 && ep->x[0]==0 && ep->y[0]==0 && ep->mix[0][0]==0 && ep->mix[1][0]==0 && !ep->reset_control && !ep->cpu.booted,"encoder cold reset clears non-image banks and keeps processor held");
     check(ep->write_reset(3) && ep->cpu.booted && !ep->cpu.bootstrap_pending && ep->cpu.pc==0 && ep->cpu.sr==0x300 && ep->cpu.omr==0,"loaded EP reset release boots P0 with requested SR and OMR");
     ep->cpu.pc=0x1000;ep->cpu.sr=0;ep->cpu.omr=1;
     check(ep->write_reset(3) && ep->cpu.pc==0x1000 && ep->cpu.sr==0 && ep->cpu.omr==1,"repeated reset release does not reboot loaded EP");
