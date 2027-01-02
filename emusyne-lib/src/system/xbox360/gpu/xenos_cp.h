@@ -488,6 +488,8 @@ private:
     // picture between its draws. With the option "GPU timing" on Your GPU; else all comes at once.
     u64 resolve_job{}, waited_job{}; // the newest job with a resolve; the newest the CP has waited for
     bool waited_batch{};             // it waited for what is in the batch being recorded
+    bool chip_waiting{};
+    void take_chip_waits();
     [[nodiscard]] bool chip_waits() const;
     void chip_waited(bool everything); // (else the resolves before it)
     // Fences (EVENT_WRITE_SHD): written from the pipe's end, once all before them is drawn, beside the CP's own writes, which do not

@@ -25,8 +25,17 @@ void core::print_interrupt_waits(double seconds) {
 }
 
 bool core::chip_waits() const {
+    return chip_waiting && renderer.finished && prompt_interrupts();
+}
+
+// The choice taken up, where nothing is owed the CPUs any more: what one way still has to write would land after the other's newer word
+// (a fence going back: Direct3D takes the GPU for hung).
+void core::take_chip_waits() {
     static const i32 forced = test_env("XBOX360_CHIP_WAITS") ? test_env("XBOX360_CHIP_WAITS")[0] - '0' : -1;
-    return (forced >= 0 ? forced == 1 : chip_waits_on.load(std::memory_order_relaxed)) && renderer.finished && prompt_interrupts();
+    const bool wanted = forced >= 0 ? forced == 1 : chip_waits_on.load(std::memory_order_relaxed);
+    if (wanted == chip_waiting || !late_writes.empty() || !event_writes.empty() || !late_interrupts.empty() || renderer_writes_later) return;
+    chip_waiting = wanted;
+    waited_batch = false;
 }
 
 void core::chip_waited(bool everything) {

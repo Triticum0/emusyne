@@ -477,6 +477,7 @@ bool core::run(char *why, size_t why_size) {
 
     if (!jsm::g_ram_write_log.active()) textures.forget_reads();
     if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty()) && !raise_late(why, why_size)) return false;
+    take_chip_waits();
     if (halted()) {
         report_unmodelled("xenos CP", "the ring written while the micro-engine is halted (CP_ME_CNTL bit 28): held");
         return true;
