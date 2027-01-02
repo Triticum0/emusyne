@@ -80,8 +80,8 @@ void take_patches(render_command &out) {
     out.fetch[2 * d.slot] = MADE_STREAM, out.fetch[2 * d.slot + 1] = static_cast<u32>(d.points.size()) << 2; // (words as the host's: no swap)
     u32 count = static_cast<u32>(d.points.size()) / d.point_words;
     if (!d.corners.empty()) {
-        out.indices = give(d.corners.data(), 4 * d.corners.size());
-        out.index_32 = true;
+        out.indices = give(d.corners.data(), 2 * d.corners.size());
+        out.index_32 = false;
         out.index_endian = 0;
         count = static_cast<u32>(d.corners.size());
     }

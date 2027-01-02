@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -151,6 +153,43 @@ inline void strip(patch_mesh &m, std::span<const u32> rim, std::span<const float
     return m;
 }
 
+// A patch divided by its edges' factors, in the order of a draw's stream: Fable II's ground names, of a quad, the edge to the patch before
+// it in the column, after it in the row, after it in the column and before it in the row; of a triangle, W = 0, U = 0 and V = 0. Its inside
+// by the least of them, of a quad by the lesser of the two on either side.
+[[nodiscard]] inline patch_mesh divided_patch(bool triangle, const std::array<float, 4> &f, bool whole) {
+    return triangle ? tessellated_triangle({f[1], f[2], f[0]}, std::min({f[0], f[1], f[2]}), whole)
+                    : tessellated_quad({f[3], f[0], f[1], f[2]}, {std::min(f[0], f[2]), std::min(f[3], f[1])}, whole);
+}
+
+// Such patches, each division made once. Fable II draws 30,000 patches a second and more, by 352 different ones in its first scene.
+class patch_meshes {
+public:
+    // (Until the next call.)
+    const patch_mesh &of(bool triangle, const std::array<float, 4> &factors, bool whole) {
+        key k{};
+        for (u32 i = 0; i < (triangle ? 3u : 4u); ++i) k[i] = std::bit_cast<u32>(factors[i]);
+        k[4] = (triangle ? 1u : 0u) | (whole ? 2u : 0u);
+        if (const auto it = made.find(k); it != made.end()) return it->second;
+        if (held > MOST_HELD) made.clear(), held = 0;
+        const patch_mesh &m = made.emplace(k, divided_patch(triangle, factors, whole)).first->second;
+        held += m.triangles.size();
+        return m;
+    }
+
+private:
+    static constexpr size_t MOST_HELD = size_t{1} << 21; // corners: some 11 MB with their points
+    using key = std::array<u32, 5>;
+    struct key_hash {
+        size_t operator()(const key &k) const {
+            u64 h = 0;
+            for (const u32 w : k) h = (h ^ w) * 0x9e3779b97f4a7c15ull, h ^= h >> 32;
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<key, patch_mesh, key_hash> made;
+    size_t held{};
+};
+
 // The stream's vertex: what r0.xyz and then r1.xyz hold at a point. `patch`: the patch's number, or (by_corners) its corners' indices.
 enum class patch_kind : u32 { TRIANGLE_CORNERS = 4, QUAD_CORNERS = 13, TRIANGLE = 0x11, QUAD = 0x12 };
 [[nodiscard]] inline std::array<float, 6> patch_vertex(patch_kind kind, const std::array<float, 3> &p, const std::array<u32, 4> &patch) {
@@ -162,6 +201,18 @@ enum class patch_kind : u32 { TRIANGLE_CORNERS = 4, QUAD_CORNERS = 13, TRIANGLE 
         case patch_kind::QUAD: return {n(0), p[0], p[1], 0.0f, 0.0f, 0.0f};
     }
     return {};
+}
+
+// A patch's points and its triangles' corners behind those of the patches before it: at most 65,535 corners in all, so that each fits.
+inline void append_patch(patch_kind kind, const patch_mesh &m, const std::array<u32, 4> &patch, std::vector<float> &points, std::vector<u16> &corners) {
+    const size_t had = points.size(), corners_had = corners.size();
+    const u32 first = static_cast<u32>(had / 6);
+    points.resize(had + 6 * m.points.size());
+    float *to = points.data() + had;
+    for (const auto &at : m.points) to = std::ranges::copy(patch_vertex(kind, at, patch), to).out;
+    corners.resize(corners_had + m.triangles.size());
+    u16 *corner = corners.data() + corners_had;
+    for (const u32 c : m.triangles) *corner++ = static_cast<u16>(first + c);
 }
 
 // A vertex shader's microcode with these fetches before its first instruction. One more pair of control flow instructions in front: what the

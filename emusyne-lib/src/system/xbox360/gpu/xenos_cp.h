@@ -9,6 +9,7 @@
 #include <functional>
 #include <span>
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,6 +22,7 @@
 #include "xenos_dump.h"
 #include "xenos_regs.h"
 #include "xenos_shader_scan.h"
+#include "xenos_tessellation.h"
 
 // Xenos's command processor (XENOS_GPU_PLAN.md): the ring buffer the kernel and Direct3D feed, its
 // indirect buffers, and the PM4 packets in them, executed at the packet level as Xenia does: the
@@ -562,6 +564,16 @@ private:
     bool here_for_cpu(u32 at, u32 bytes, const char *reason, char *why, size_t why_size);
     // A draw packet whose path is the tessellator's: its patches as triangles (xenos_cp/patches.inc).
     bool draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, size_t why_size);
+    // What those draws keep from one to the next: the divisions, the lists' memory, and each vertex shader with its points' fetches, by the
+    // pair of shaders it was loaded with (held, so that no other can have their addresses).
+    struct fetching_points {
+        std::array<std::shared_ptr<const shader>, 2> of;
+        std::shared_ptr<const shader> with;
+        u32 slot{};
+    };
+    patch_meshes divisions;
+    patches_draw divided;
+    std::map<std::pair<const shader *, const shader *>, fetching_points> point_shaders;
 
     [[nodiscard]] bool halted() const { return me_cntl & REG::ME_CNTL_HALT; }
     [[nodiscard]] u32 ring_dwords() const { return (8u << (rb_cntl & REG::CNTL_BUFSZ)) / 4; }

@@ -55,6 +55,33 @@ int main() {
     check(tessellated_triangle({1, 1, 1}, 1, true).triangles.size() == 3 && tessellated_quad({1, 1, 1, 1}, {1, 1}, true).triangles.size() == 6, "a factor of 1: the patch itself");
     check(tessellated_triangle({4, 4, 4}, 4, true).triangles.size() == 3 * 24 && tessellated_quad({4, 4, 4, 4}, {4, 4}, true).triangles.size() == 3 * 32, "factors of 4");
 
+    // A draw's lists, filled patch by patch with divisions kept from earlier ones, hold what each patch divided by itself gives.
+    {
+        std::mt19937 some(11);
+        patch_meshes kept;
+        bool same = true;
+        for (u32 draw = 0; draw < 200 && same; ++draw) {
+            std::vector<float> points, expected;
+            std::vector<u16> corners, expected_corners;
+            constexpr patch_kind kinds[4] = {patch_kind::TRIANGLE_CORNERS, patch_kind::QUAD_CORNERS, patch_kind::TRIANGLE, patch_kind::QUAD};
+            const patch_kind kind = kinds[some() % 4];
+            const bool triangle = kind == patch_kind::TRIANGLE_CORNERS || kind == patch_kind::TRIANGLE, whole = some() & 1;
+            for (u32 p = 0; p < 12; ++p) {
+                std::array<float, 4> f{};
+                for (float &e : f) e = 1.0f + static_cast<float>(some() % 24) / 4.0f; // (few enough to meet again)
+                const std::array<u32, 4> names{static_cast<u32>(some() & 0xffff), static_cast<u32>(some() & 0xffff), static_cast<u32>(some() & 0xffff), static_cast<u32>(some() & 0xffff)};
+                append_patch(kind, kept.of(triangle, f, whole), names, points, corners);
+                const patch_mesh alone = divided_patch(triangle, f, whole);
+                const size_t first = expected.size() / 6;
+                for (const auto &at : alone.points)
+                    for (const float v : patch_vertex(kind, at, names)) expected.push_back(v);
+                for (const u32 c : alone.triangles) expected_corners.push_back(static_cast<u16>(first + c));
+            }
+            same = points == expected && corners == expected_corners;
+        }
+        check(same, "a draw's lists, by divisions kept from earlier patches");
+    }
+
     std::mt19937 random(7);
     const auto any = [&] { return std::uniform_real_distribution<float>(0.5f, random() & 1 ? 4.0f : 20.0f)(random); };
     bool triangles = true, quads = true;

@@ -100,10 +100,19 @@ bool core::draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, si
         return std::isnan(f) ? least : std::clamp(f, least, most);
     };
 
-    patches_draw part;
-    if (!unused_stream(part.slot)) return fail("no fetch constant free for its points", initiator);
-    const auto with_points = load_shader(false, with_patch_points(vs->words, part.slot));
+    if (point_shaders.size() >= 1024) point_shaders.clear();
+    const auto [found, unknown] = point_shaders.try_emplace({loaded[0].get(), loaded[1].get()});
+    if (fetching_points &p = found->second; unknown) {
+        if (!unused_stream(p.slot)) {
+            point_shaders.erase(found);
+            return fail("no fetch constant free for its points", initiator);
+        }
+        p.of = loaded, p.with = load_shader(false, with_patch_points(vs->words, p.slot));
+    }
+    const auto with_points = found->second.with;
     if (!with_points->parsed) return fail(with_points->refused, initiator);
+    patches_draw &part = divided;
+    part.slot = found->second.slot, part.points.clear(), part.corners.clear();
 
     const auto flush = [&] {
         if (part.corners.empty()) return true;
@@ -127,14 +136,7 @@ bool core::draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, si
         for (u32 n = 0; adaptive && n < std::min(count, 128u); ++n) std::fprintf(stderr, "%c%g", n % per_patch ? ',' : ' ', static_cast<double>(factor(n)));
         std::fprintf(stderr, "\n");
     }
-    patch_mesh mesh;
-    // The factors of the edges, in the order of the stream (Fable II's ground: to the patch before in the column, after in the row, after in
-    // the column, before in the row); the inside by the least of the edges on either side of it.
-    const auto divide = [&](const std::array<float, 4> &f) {
-        mesh = triangles ? tessellated_triangle({f[1], f[2], f[0]}, std::min({f[0], f[1], f[2]}), whole)
-                         : tessellated_quad({f[3], f[0], f[1], f[2]}, {std::min(f[0], f[2]), std::min(f[3], f[1])}, whole);
-    };
-    if (!adaptive) divide({most, most, most, most});
+    const patch_mesh *mesh = adaptive ? nullptr : &divisions.of(triangles, {most, most, most, most}, whole);
     const u32 patches = adaptive || by_corners ? count / per_patch : count;
     for (u32 p = 0; p < patches; ++p) {
         if (adaptive) {
@@ -145,15 +147,13 @@ bool core::draw_patches(u32 initiator, u32 dma_base, u32 dma_size, char *why, si
                 report_unmodelled("xenos CP", "a patch whose edges have different factors: its inside by the least of them (of a quad, of the two on either "
                                               "side), as Xenia's documentation; no picture seen that shows it", initiator & 0xffff);
             }
-            divide(f);
+            mesh = &divisions.of(triangles, f, whole);
         }
         std::array<u32, 4> names{index(p)};
         if (by_corners)
             for (u32 k = 0; k < per_patch; ++k) names[k] = index(p * per_patch + k);
-        if (part.corners.size() + mesh.triangles.size() > 65535 && !flush()) return false;
-        const u32 first = static_cast<u32>(part.points.size() / part.point_words);
-        for (const auto &at : mesh.points) std::ranges::copy(patch_vertex(kind, at, names), std::back_inserter(part.points));
-        for (const u32 c : mesh.triangles) part.corners.push_back(first + c);
+        if (part.corners.size() + mesh->triangles.size() > 65535 && !flush()) return false;
+        append_patch(kind, *mesh, names, part.points, part.corners);
     }
     return flush();
 }
