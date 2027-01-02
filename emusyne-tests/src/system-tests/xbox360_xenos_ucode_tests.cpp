@@ -718,6 +718,29 @@ int main() {
                 char what[96];
                 std::snprintf(what, sizeof what, "an export's fetch of a texture of format %u, %s", format, tiled ? "tiled" : "linear");
                 check(right, what);
+                if (format != TF_8) continue;
+                // On the border between two texels, the constant's filter linear: their mean; by the instruction's own, point, the one.
+                for (u32 v = 0; v < VERTICES; ++v) {
+                    const u32 w = std::byteswap(std::bit_cast<u32>(static_cast<float>(places[v][0] | 1)));
+                    std::memcpy(ram.data() + PLACES + 8 * v, &w, 4);
+                }
+                c[3] |= 1u << 19 | 1u << 21;
+                const auto texel = [&](u32 x, u32 y) {
+                    const u32 at = tiled ? tiled_offset_2d(x, y, SIDE, 0) : y * SIDE + x;
+                    return static_cast<float>(from[at ^ 1]) / 255.0f;
+                };
+                for (const bool own : {false, true}) {
+                    e.slot_filters[0] = own ? static_cast<u16>(0x8000u | 3u << 4 | 7u << 6 | 15u << 9) : u16{0};
+                    bool good = XBOX360::XENOS::run_memory_exports(r, written, vertices, why, sizeof why);
+                    for (u32 v = 0; v < VERTICES && good; ++v) {
+                        const u32 x = places[v][0] | 1, y = places[v][1];
+                        u32 w;
+                        std::memcpy(&w, ram.data() + DST + 16 * v, 4);
+                        good = std::fabs(std::bit_cast<float>(std::byteswap(w)) - (own ? texel(x, y) : (texel(x - 1, y) + texel(x, y)) / 2)) < 1e-5f;
+                    }
+                    check(good, own ? "an export's fetch by the instruction's own filter" : "an export's fetch by the constant's filter");
+                }
+                e.slot_filters[0] = 0;
             }
     }
 
