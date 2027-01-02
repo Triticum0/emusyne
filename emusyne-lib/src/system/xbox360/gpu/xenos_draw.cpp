@@ -367,6 +367,9 @@ bool capture_export(const u32 *file, const u8 *ram, u64 ram_size, const std::sha
     if (!shader_usable(vs, "vertex", why, why_size)) return false;
     out.vs = vs;
     out.vs_met = vs->met(file + UCODE::BOOL_BASE);
+    for (u32 left = vs->filter_slots; left; left &= left - 1) // (its own texture filters, as a draw's)
+        if (u32 *c = &out.fetch[6 * static_cast<u32>(std::countr_zero(left))]; (c[0] & 3) == 2)
+            UCODE::apply_fetch_filters(c, vs->program.slot_filters[static_cast<u32>(std::countr_zero(left))]);
     if (!copy_vertices(*vs, out.vs_met, nullptr, 0, ram, ram_size, out, why, why_size)) return false;
     if (!out.needs_settle && !copy_textures(*vs, out.vs_met, ram, ram_size, out, why, why_size)) return false;
     if (out.needs_settle) return true;

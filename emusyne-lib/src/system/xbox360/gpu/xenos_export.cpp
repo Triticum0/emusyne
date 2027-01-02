@@ -224,6 +224,17 @@ float int32(u32 w, u32 flags) {
     return (flags & 4) ? static_cast<float>(w) : static_cast<float>(w) / 4294967295.0f;
 }
 
+// The texture fetch constants, each with the shader's own filters for its slot, as a draw takes them (UCODE::program::slot_filters). Fable II
+// works out how finely to divide its ground by such an export, which asks a table, by point, whether a patch is drawn in layers; by the
+// linear filter of the table's constant the answer on a cell's border was the mean of two, and the ground had dark strips there.
+static std::array<u32, 6 * 32> texture_constants(const export_run &r) {
+    std::array<u32, 6 * 32> c;
+    std::copy_n(r.file + 0x4800, c.size(), c.begin());
+    for (u32 slot = 0; slot < 32; ++slot)
+        if (const u16 own = r.vs->slot_filters[slot]; own && (c[6 * slot] & 3) == 2) UCODE::apply_fetch_filters(&c[6 * slot], own);
+    return c;
+}
+
 struct machine {
     const export_run &r;
     std::vector<std::pair<u32, u32>> &written;
@@ -235,6 +246,7 @@ struct machine {
     std::array<vec, EXPORT_ELEMENTS> em{};
     bool ea_written{};
     std::array<u32, EXPORT_ELEMENTS> em_mask{};
+    std::array<u32, 6 * 32> textures = texture_constants(r);
     // The last page an export's write found holding nothing kept on the GPU (export_run::touch).
     u32 clean_page{~0u};
     // Reads of a stream or texture too large to be asked for whole (WHOLE_MOST) ask for each page as they come to it; the
@@ -367,7 +379,7 @@ struct machine {
         }
     }
     bool texture_of(u32 slot, texture_layout &t) const {
-        const u32 *c = r.file + 0x4800 + 6 * slot;
+        const u32 *c = &textures[6 * slot];
         if ((c[0] & 3) != 2) return fail(why, why_size, "a memory export shader's texture fetch constant not of the texture type", c[0]);
         if (((c[5] >> 9) & 3) != 1 || ((c[1] >> 10) & 1))
             return fail(why, why_size, "a memory export shader's texture fetch of other than a 2D texture", c[5]);
@@ -480,7 +492,7 @@ struct machine {
         if (f.dimension != 1) return fail(why, why_size, "a memory export shader's texture fetch of other than a 2D texture", f.dimension);
         texture_layout t;
         if (!texture_of(f.slot, t)) return false;
-        const u32 *c = r.file + 0x4800 + 6 * f.slot;
+        const u32 *c = &textures[6 * f.slot];
         float u = src[f.src_swizzle[0] & 3], v = src[f.src_swizzle[1] & 3];
         if (!f.denormalized) u *= static_cast<float>(t.width), v *= static_cast<float>(t.height);
         u += 0.5f * f.offset[0];
