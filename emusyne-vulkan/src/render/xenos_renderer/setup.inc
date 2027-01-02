@@ -4,9 +4,10 @@ bool xenos_render_worker::start(vk_context *context, const std::string &shader_p
     if (running()) return true;
     renderer.set_shader_pack(shader_pack);
     if (!renderer.setup(context)) return false;
-    renderer.copies_ahead();
+    renderer.build_own();
     if (!background) renderer.wait_pack(), renderer.wait_interp();
     launch("xenos-render");
+    run([](xenos_renderer &r) { r.wait_own(); }); // (before any job of the machine's)
     return true;
 }
 
@@ -159,17 +160,8 @@ bool xenos_renderer::setup(vk_context *context) {
         cli.pushConstantRangeCount = 1;
         cli.pPushConstantRanges = &r;
         if (vkCreatePipelineLayout(device, &cli, nullptr, &layout_out) != VK_SUCCESS) return false;
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = code_bytes;
-        mi.pCode = code;
-        VkShaderModule module{};
-        if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return false;
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
-        ci.layout = layout_out;
-        const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline_out) == VK_SUCCESS && pipeline_out;
-        vkDestroyShaderModule(device, module, nullptr);
-        return ok;
+        own_compute({code, code_bytes / 4}, layout_out, pipeline_out);
+        return true;
     };
     if (!compute(xenos_resolve_spv, sizeof xenos_resolve_spv, 3, sizeof(resolve_push), resolve_set_layout, resolve_layout, resolve_pipeline) ||
         !compute(xenos_untile_spv, sizeof xenos_untile_spv, 2, sizeof(untile_push), untile_set_layout, untile_layout, untile_pipeline)) {
@@ -230,24 +222,12 @@ bool xenos_renderer::setup(vk_context *context) {
         cli.pSetLayouts = &depth_sample_set_layout;
         cli.pushConstantRangeCount = 1;
         cli.pPushConstantRanges = &r;
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = sizeof xenos_depth_sample_spv;
-        mi.pCode = xenos_depth_sample_spv;
-        VkShaderModule module{};
-        bool ok = vkCreateDescriptorSetLayout(device, &sli, nullptr, &depth_sample_set_layout) == VK_SUCCESS &&
-                  vkCreatePipelineLayout(device, &cli, nullptr, &depth_sample_layout) == VK_SUCCESS &&
-                  vkCreateShaderModule(device, &mi, nullptr, &module) == VK_SUCCESS;
-        if (ok) {
-            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
-            ci.layout = depth_sample_layout;
-            ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &depth_sample_pipeline) == VK_SUCCESS && depth_sample_pipeline;
-        }
-        if (module) vkDestroyShaderModule(device, module, nullptr);
-        if (!ok) {
-            std::fprintf(stderr, "xenos renderer: the multisampled depth resolve's compute pipeline could not be made\n");
+        if (vkCreateDescriptorSetLayout(device, &sli, nullptr, &depth_sample_set_layout) != VK_SUCCESS ||
+            vkCreatePipelineLayout(device, &cli, nullptr, &depth_sample_layout) != VK_SUCCESS) {
+            std::fprintf(stderr, "xenos renderer: the multisampled depth resolve's pipeline layout could not be made\n");
             return false;
         }
+        own_compute(xenos_depth_sample_spv, depth_sample_layout, depth_sample_pipeline);
     }
     {
         // The same conversions with an image at one end (direct_resolves, direct_decodes): a pipeline for each kind of
@@ -269,20 +249,7 @@ bool xenos_renderer::setup(vk_context *context) {
             cli.pPushConstantRanges = &r;
             if (vkCreateDescriptorSetLayout(device, &sli, nullptr, &set_out) != VK_SUCCESS || vkCreatePipelineLayout(device, &cli, nullptr, &layout_out) != VK_SUCCESS)
                 return false;
-            for (const auto &[code, bytes] : codes) {
-                VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                mi.codeSize = bytes;
-                mi.pCode = code;
-                VkShaderModule module{};
-                if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return false;
-                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-                ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
-                ci.layout = layout_out;
-                const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, pipelines_out) == VK_SUCCESS && *pipelines_out;
-                ++pipelines_out;
-                vkDestroyShaderModule(device, module, nullptr);
-                if (!ok) return false;
-            }
+            for (const auto &[code, bytes] : codes) own_compute({code, bytes / 4}, layout_out, *pipelines_out++);
             return true;
         };
         constexpr VkDescriptorType SAMPLED = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BUFFER = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -312,18 +279,7 @@ bool xenos_renderer::setup(vk_context *context) {
                            direct({SAMPLED, SAMPLED, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, sizeof(resolve_texture_push), depth_texture_set_layout,
                                   depth_texture_layout, {{xenos_resolve_12_spv, sizeof xenos_resolve_12_spv}, {xenos_resolve_13_spv, sizeof xenos_resolve_13_spv}},
                                   depth_texture_pipelines.data());
-        if (decoded_resolves) {
-            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            mi.codeSize = sizeof xenos_words_spv, mi.pCode = xenos_words_spv;
-            VkShaderModule module{};
-            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            ci.layout = resolve_direct_layout;
-            if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return false;
-            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
-            const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &words_pipeline) == VK_SUCCESS && words_pipeline;
-            vkDestroyShaderModule(device, module, nullptr);
-            if (!ok) return false;
-        }
+        if (decoded_resolves) own_compute(xenos_words_spv, resolve_direct_layout, words_pipeline);
         decoded_check = decoded_resolves && test_env("XBOX360_DECODED_RESOLVES") && test_env("XBOX360_DECODED_RESOLVES")[0] == '2';
         // A depth resolve's conversion that writes its picture too (the command processor asks for one whatever the
         // path here: all three are needed).
@@ -349,24 +305,12 @@ bool xenos_renderer::setup(vk_context *context) {
         cli.pSetLayouts = &colour_sample_set_layout;
         cli.pushConstantRangeCount = 1;
         cli.pPushConstantRanges = &r;
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = sizeof xenos_colour_sample_spv;
-        mi.pCode = xenos_colour_sample_spv;
-        VkShaderModule module{};
-        bool ok = vkCreateDescriptorSetLayout(device, &sli, nullptr, &colour_sample_set_layout) == VK_SUCCESS &&
-                  vkCreatePipelineLayout(device, &cli, nullptr, &colour_sample_layout) == VK_SUCCESS &&
-                  vkCreateShaderModule(device, &mi, nullptr, &module) == VK_SUCCESS;
-        if (ok) {
-            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
-            ci.layout = colour_sample_layout;
-            ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &colour_sample_pipeline) == VK_SUCCESS && colour_sample_pipeline;
-        }
-        if (module) vkDestroyShaderModule(device, module, nullptr);
-        if (!ok) {
-            std::fprintf(stderr, "xenos renderer: the multisampled colour resolve's compute pipeline could not be made\n");
+        if (vkCreateDescriptorSetLayout(device, &sli, nullptr, &colour_sample_set_layout) != VK_SUCCESS ||
+            vkCreatePipelineLayout(device, &cli, nullptr, &colour_sample_layout) != VK_SUCCESS) {
+            std::fprintf(stderr, "xenos renderer: the multisampled colour resolve's pipeline layout could not be made\n");
             return false;
         }
+        own_compute(xenos_colour_sample_spv, colour_sample_layout, colour_sample_pipeline);
     }
     {
         // EDRAM copies by drawing: the source's image (its depth), its stencil, the regions.
@@ -536,7 +480,49 @@ namespace {
 void print_phase_times();
 } // namespace
 
+void xenos_renderer::own_compute(std::span<const u32> code, VkPipelineLayout with, VkPipeline &out) {
+    own_builds.emplace_back([this, code, with, &out] {
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = code.size_bytes();
+        mi.pCode = code.data();
+        VkShaderModule module{};
+        if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return false;
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+        ci.layout = with;
+        const bool made = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &out) == VK_SUCCESS && out;
+        vkDestroyShaderModule(device, module, nullptr);
+        return made;
+    });
+}
+
+void xenos_renderer::build_own() {
+    own_builds.emplace_back([this] { return copies_ahead(), true; });
+    own_total.store(static_cast<u32>(own_builds.size()), std::memory_order_release);
+    own_from = std::chrono::steady_clock::now();
+    const u32 threads = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+    for (u32 i = 0; i < threads; ++i)
+        own_threads.emplace_back([this] {
+            for (u32 n; (n = own_next.fetch_add(1, std::memory_order_relaxed)) < own_builds.size();) {
+                // (The copies, last in the list and the longest: first.)
+                if (!own_builds[own_builds.size() - 1 - n]()) own_refused.store(true, std::memory_order_relaxed);
+                if (own_built.fetch_add(1, std::memory_order_release) + 1 == own_builds.size())
+                    std::fprintf(stderr, "[xenos] the pipelines the renderer converts and copies with: built in %.0f ms\n",
+                                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - own_from).count());
+            }
+        });
+}
+
+void xenos_renderer::wait_own() {
+    if (own_threads.empty()) return;
+    for (std::thread &t : own_threads) t.join();
+    own_threads.clear();
+    own_builds.clear();
+    if (own_refused.load(std::memory_order_relaxed)) deferred_error = "xenos renderer: a pipeline it converts or copies with could not be made";
+}
+
 void xenos_renderer::teardown() {
+    wait_own();
     if (general_asked || general_draws)
         std::fprintf(stderr, "[xenos] general variants of long pixel programs: %llu asked for, %llu draws with one (or with their own less early tests) while "
                              "their own was built, %llu waits for one, %.1f ms in all\n", static_cast<unsigned long long>(general_asked),
