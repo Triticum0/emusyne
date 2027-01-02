@@ -578,6 +578,15 @@ template<class Check> void voice_pcm_tests(Check check) {
         bool correct=XBOX::APU::VOICE::render_pcm(voice,mix,headroom,filter,ended,&data,source::read);
         for(u32 n=0;n<32;++n)correct&=mix[n]==i64(100*(n+1))*256;
         check(correct,"a mono voice plays the first sample of each two-sample block");
+        // A looping voice whose loop starts past its end (Deadly Skies' missile alert: FFFFFFh): heard, and from 0 again.
+        voice=make_record(0x50000000);voice[0x24/4]=0xffffff;data={};
+        for(u32 n=0;n<32;++n){const i16 a=i16(100*(n+1));std::memcpy(&data.bytes[n*2],&a,2);}
+        filter=playing(voice);correct=true;
+        for(u32 pass=0;pass<2;++pass) {
+            mix.fill(0);correct&=XBOX::APU::VOICE::render_pcm(voice,mix,headroom,filter,ended,&data,source::read) && !ended;
+            for(u32 n=0;n<32;++n)correct&=mix[n]==i64(100*(n+1))*256;
+        }
+        check(correct && (voice[0x58/4]&0xffffff)==0 && voice[0x24/4]==0xffffff,"a looping voice whose loop starts past its end plays on from 0");
         // A stereo stream on the third and fourth channels of six (Xbox DirectSound plays 5.1 as three
         // stereo voices over one source): its segment starts two samples into the block. Channel c of
         // block n is 1000c+n.
