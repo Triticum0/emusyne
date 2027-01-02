@@ -243,7 +243,12 @@ bool copy_vertices(const shader &s, u64 met, const shader *ps, u64 ps_met, const
         });
     return each([&](u32 slot) {
         const u32 d0 = out.fetch[2 * slot];
-        if ((d0 & 3) != 3) return fail(why, why_size, "a vertex fetch constant not of the vertex type", d0);
+        if ((d0 & 3) != 3) {
+            if (d0 != MADE_STREAM || out.vertices[slot] < 0) return fail(why, why_size, "a vertex fetch constant not of the vertex type", d0);
+            out.vertex_slots[slot / 32] |= 1u << slot % 32; // (take_patches')
+            out.vertex_bytes[slot] = static_cast<u32>(out.memory[static_cast<size_t>(out.vertices[slot])].bytes.size());
+            return true;
+        }
         u32 address, bytes;
         const u32 left_out = part_of(slot, address, bytes);
         out.vertex_slots[slot / 32] |= 1u << slot % 32;

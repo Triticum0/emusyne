@@ -1581,6 +1581,18 @@ struct texture_index {
 [[nodiscard]] u32 plain_shape(u32 initiator);
 [[nodiscard]] std::vector<u32> closed_loops(std::span<const u32> in, u32 reset);
 [[nodiscard]] u32 index_at(std::span<const u8> bytes, u32 n, bool wide, u32 endian);
+// A part of a tessellated draw: each point's r0.xyz and r1.xyz (xenos_tessellation.h), which its vertex shader fetches from `slot`, and
+// its triangles' corners (at most 65,535). draw_as_patches: the next captures are of it, each a line loop's (12) initiator; null: none.
+// `as`: its primitive type; no corners: the points in order (a rectangle list, each with its own index).
+struct patches_draw {
+    u32 slot{}, as{4}, point_words{6};
+    std::vector<float> points;
+    std::vector<u32> corners;
+};
+void draw_as_patches(const patches_draw *part);
+// The capture just refused was of a rectangle list whose indices are in no order: to be drawn so. (Asked once.)
+[[nodiscard]] bool rectangles_in_no_order();
+constexpr u32 MADE_STREAM = 1; // a vertex fetch constant's first word for such a stream (type 1: no fetch constant's)
 // A draw whose indices are in its packet, from `at` on in RAM (the words after its initiator: two 16-bit ones in each, the first in its low
 // half, or one of 32 bits), as a draw with indices from memory: that initiator, VGT_DMA_BASE and VGT_DMA_SIZE. `swap` is the packet's.
 struct packet_indices {

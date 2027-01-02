@@ -23,6 +23,7 @@
 #include "xenos_cp.h"
 #include "xenos_dump.h"
 #include "xenos_export.h"
+#include "xenos_tessellation.h"
 
 namespace XBOX360::XENOS {
 
@@ -571,5 +572,6 @@ bool core::packet(stream &s, bool &held, char *why, size_t why_size) {
 
 #include "xenos_cp/type3.inc" // the type-3 packets, by opcode
 
+#include "xenos_cp/patches.inc" // a tessellated draw: its patches divided, drawn as triangles
 #include "xenos_cp/draw.inc" // a draw packet: its state taken, memory exports, its hand-over
 } // namespace XBOX360::XENOS

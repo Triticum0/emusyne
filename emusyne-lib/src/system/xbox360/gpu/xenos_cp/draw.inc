@@ -539,9 +539,27 @@ bool core::keep_export(render_command &c, char *why, size_t why_size) {
     return true;
 }
 
+// Bytes that the CPU reads or writes over for a draw: in RAM first what the GPU holds newer there, or has still to bring.
+bool core::here_for_cpu(u32 at, u32 bytes, const char *reason, char *why, size_t why_size) {
+    for (const auto &p : pending)
+        if (!p.kept && at < p.end && u64{at} + bytes > p.begin) {
+            if (!settle_pending(reason, why, why_size)) return false;
+            break;
+        }
+    if (keep_resolves)
+        for (const auto &p : pending)
+            if (p.kept && at < p.end && u64{at} + bytes > p.begin && any_page_kept(std::max<u64>(at, p.begin), std::min<u64>(u64{at} + bytes, p.end)))
+                return release_kept(at & ~0xfffu, static_cast<u32>(std::min<u64>((u64{at} + bytes + 0xfff) & ~u64{0xfff}, 0xffffffffu)), why, why_size, 2);
+    return true;
+}
+
 // A draw packet's draw or resolve: a memory export first where its vertex shader makes one, then
 // recorded (capture) and handed to the renderer as batches fill or a resolve needs.
 bool core::draw_packet(u32 initiator, u32 dma_base, u32 dma_size, char *why, size_t why_size) {
+    // (The path counts for a draw whose major mode is explicit, or of a type past the plain ones; Halo 3 leaves the register at the
+    // tessellator's for its plain lists after its water.)
+    if ((file[CTX::VGT_OUTPUT_PATH_CNTL] & 3) == 1 && (((initiator >> 8) & 3) || (initiator & 0x3f) >= 0x10)) [[unlikely]]
+        return draw_patches(initiator, dma_base, dma_size, why, why_size);
     // A vertex shader that exports to memory: its exports made here, in the ring's order, after
     // the resolves and writes before them (xenos_export.h).
     // XBOX360_EXPORT_ON_CPU=1: every memory export made by the CPU, as before 2026-12-10;
@@ -576,18 +594,7 @@ bool core::draw_packet(u32 initiator, u32 dma_base, u32 dma_size, char *why, siz
         // A resolve or export of the GPU's still to land there is waited for.
         er.touch_context = this;
         er.touch = [](void *c, u32 at, u32 bytes, char *why, size_t why_size) {
-            auto &self = *static_cast<core *>(c);
-            for (const auto &p : self.pending)
-                if (!p.kept && at < p.end && u64{at} + bytes > p.begin) {
-                    if (!self.settle_pending("a memory export (over a pending resolve's destination)", why, why_size)) return false;
-                    break;
-                }
-            if (self.keep_resolves)
-                for (const auto &p : self.pending)
-                    if (p.kept && at < p.end && u64{at} + bytes > p.begin && any_page_kept(std::max<u64>(at, p.begin), std::min<u64>(u64{at} + bytes, p.end)))
-                        return self.release_kept(at & ~0xfffu, static_cast<u32>(std::min<u64>((u64{at} + bytes + 0xfff) & ~u64{0xfff}, 0xffffffffu)),
-                                                 why, why_size, 2);
-            return true;
+            return static_cast<core *>(c)->here_for_cpu(at, bytes, "a memory export (over a pending resolve's destination)", why, why_size);
         };
         std::vector<std::pair<u32, u32>> written;
         u64 vertices = 0;
@@ -877,6 +884,7 @@ bool core::draw_packet(u32 initiator, u32 dma_base, u32 dma_size, char *why, siz
     // The draw that stops the machine: its shaders' words, the boolean constants and the texture
     // fetch constants its shaders read, to read what it asked for.
     const auto stopping = [&] {
+        if (rectangles_in_no_order()) return draw_rectangles(initiator, dma_base, dma_size, why, why_size);
         for (u32 n = 0; n < 2; ++n) {
             const auto &s = loaded[n];
             if (!s) continue;
